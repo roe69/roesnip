@@ -20,8 +20,9 @@ name: release
 # volumes and network, no repo code ever runs there; it holds the release-write token), the
 # Windows build on a SEPARATE runner `win-roesnip-build` (label `win-build-roesnip`) on the same
 # Windows VM 104 as the signer, but as the unprivileged local user `roesnip-build` with its own
-# work dir and tool cache and no access to the signing runner's folders. linux-arm64 and macOS stay
-# GitHub-hosted (no self-hosted arm64 / mac). Every self-hosted job carries the job-level `if`
+# work dir and tool cache and no access to the signing runner's folders. osx-x64 builds on the
+# Intel Mac mini as the hidden non-admin user `roesnip-build` (runner `mac-roesnip-build`, label
+# `macos-build-roesnip`); linux-arm64 and osx-arm64 stay GitHub-hosted (no self-hosted arm64). Every self-hosted job carries the job-level `if`
 # below (main, workflow_dispatch, actor and triggering actor roe69); the hosted legs carry it too.
 #
 # WINDOWS SIGNING (same model as installer-src, hardened for a public repo): build-windows runs repo
@@ -333,16 +334,16 @@ jobs:
   # 2b. Cross-platform (RoeSnip.App, net8.0): one matrix leg per shippable arch;
   #     the steps branch on runner.os. Linux: .AppImage (self-updates) + .tar.gz of
   #     the publish folder. macOS: unsigned .dmg + RoeSnip-osx-<arch>.app.tar.gz
-  #     (the self-update asset). osx-x64 is cross-published on the arm64 runner
-  #     (dotnet publish -r osx-x64 + swiftc -target x86_64) so it never depends on an
-  #     Intel macOS runner image. linux-arm64 builds natively on ubuntu-24.04-arm.
+  #     (the self-update asset). osx-x64 builds natively on our Intel Mac mini (runner
+  #     `mac-roesnip-build`, hidden non-admin user `roesnip-build`, house docs/mac-mini.md);
+  #     osx-arm64 on GitHub's Apple Silicon image. linux-arm64 builds natively on ubuntu-24.04-arm.
   #     .rpm / .deb packages are deliberately not built.
   # ---------------------------------------------------------------------------
   build-xplat:
     name: Build ${{ matrix.rid }}
     needs: prep
-    # runner is a JSON runs-on value: linux-x64 builds on our container, the rest are GitHub-hosted
-    # (arm64 and macOS have no self-hosted runner).
+    # runner is a JSON runs-on value: linux-x64 on our container, osx-x64 on our Intel Mac mini, the
+    # arm64 legs GitHub-hosted (no self-hosted arm64).
     runs-on: ${{ fromJSON(matrix.runner) }}
     if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == 'roe69' && github.triggering_actor == 'roe69'
     permissions:
@@ -361,7 +362,7 @@ jobs:
             runner: '"macos-15"'
             swift_target: arm64-apple-macos13.0
           - rid: osx-x64
-            runner: '"macos-15"'
+            runner: '["self-hosted","macos-build-roesnip"]'
             swift_target: x86_64-apple-macos13.0
     steps:
       # Job-scoped NuGet caches (the linux-x64 container keeps its home between jobs): wiped now and at the end.
@@ -455,7 +456,6 @@ jobs:
 
       # JxrEncApp (jxrlib, BSD-2-Clause) writes the HDR original as .jxr on Linux and macOS; it ships
       # as a flat sibling of the RoeSnip executable (JxrExport.LocateEncoder), next to its licence.
-      # osx-x64 is cross-compiled on the arm64 runner.
       # A missing packages*.lock.json is NOT an error in locked mode: restore writes a fresh one and
       # carries on. So fail if the restore created or changed one.
       - name: Restore left every lock file as committed
@@ -470,9 +470,8 @@ jobs:
           ARCH_FLAGS=""
           if [ "${{ matrix.rid }}" = "osx-x64" ]; then ARCH_FLAGS="-arch x86_64"; fi
           sh helpers/jxrenc/build.sh "$PWD/jxrenc-out" "$ARCH_FLAGS"
-          # Linux and the matching-arch mac build can run it: a lossless 128bppRGBAFloat encode of a 2x2 float TIFF.
-          if [ "${{ matrix.rid }}" != "osx-x64" ]; then
-            python3 - <<'PY'
+          # Every leg builds on its own arch now, so every leg runs it: a lossless 128bppRGBAFloat encode of a 2x2 float TIFF.
+          python3 - <<'PY'
           import struct
           w = h = 2
           data = struct.pack("<16f", *([3.0, 1.0, 0.25, 1.0] * 4))
@@ -487,9 +486,8 @@ jobs:
           out += struct.pack("<I", 0) + struct.pack("<4H", 32, 32, 32, 32) + data
           open("jxr-probe.tif", "wb").write(out)
           PY
-            "$PWD/jxrenc-out/JxrEncApp" -i jxr-probe.tif -o jxr-probe.jxr -c 28 -q 1.0
-            test -s jxr-probe.jxr
-          fi
+          "$PWD/jxrenc-out/JxrEncApp" -i jxr-probe.tif -o jxr-probe.jxr -c 28 -q 1.0
+          test -s jxr-probe.jxr
 
       # ---- Linux: AppImage via the official static appimagetool, plus a tar.gz --------------
       # appimagetool must match the runner arch (aarch64 on ubuntu-24.04-arm); it embeds the
