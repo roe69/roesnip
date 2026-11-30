@@ -364,7 +364,7 @@ public sealed class TrayApp : ITrayNotifier
             _hotkeyManager.WaylandStatusChanged += () => Dispatcher.UIThread.Post(MaybeShowWaylandHotkeyNotice);
             WarnIfPrintScreenConflict();
             MaybeShowWaylandHotkeyNotice();
-            MaybeDefaultLinuxRunAtStartup();
+            MaybeDefaultRunAtStartup();
 
             switch (s_initialAction)
             {
@@ -411,12 +411,16 @@ public sealed class TrayApp : ITrayNotifier
         _settings = updated;
     }
 
-    /// <summary>Linux: PrintScreen runs `RoeSnip.AppImage capture`, which is a full cold start
-    /// (~1 s) when no resident is running, so start at login is on by default. Applied once per
-    /// install; unticking it in Settings afterwards sticks.</summary>
-    private void MaybeDefaultLinuxRunAtStartup()
+    /// <summary>Start at login is on by default on every OS: without a resident the hotkey does
+    /// nothing on Windows/macOS and is a ~1 s cold start on Linux (GNOME runs `capture`). Applied
+    /// once per install; unticking it in Settings afterwards sticks. The setting key keeps its old
+    /// Linux name so installs that already had it applied are not re-applied.</summary>
+    private void MaybeDefaultRunAtStartup()
     {
-        if (!OperatingSystem.IsLinux() || _settings.LinuxRunAtStartupDefaulted || !UpdateManager.InstallExists)
+        // Windows writes the Run key for the running exe: only from the installed copy, never a
+        // portable or dev run. Linux/macOS point the entry at the install when one exists.
+        bool installed = OperatingSystem.IsWindows() ? UpdateManager.IsInstalled : UpdateManager.InstallExists;
+        if (_settings.LinuxRunAtStartupDefaulted || !installed)
         {
             return;
         }
@@ -427,7 +431,7 @@ public sealed class TrayApp : ITrayNotifier
             StartupManager.SetRunAtStartup(true);
             SettingsStore.Save(updated);
             _settings = updated;
-            FileLog.Write("RoeSnip: start at login turned on (Linux default)");
+            FileLog.Write("RoeSnip: start at login turned on (default)");
         }
         catch (Exception ex)
         {
