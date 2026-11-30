@@ -956,10 +956,20 @@ public static class Program
             .With(new SkiaOptions { MaxGpuResourceSizeBytes = 512L * 1024 * 1024 })
             .AfterPlatformServicesSetup(_ =>
             {
+#if LINUX_BACKEND
+                // One render loop serves every window: run it at the fastest monitor's rate
+                // (slower monitors just present fewer of the frames). 60 Hz keeps Avalonia's own.
                 if (OperatingSystem.IsLinux())
                 {
-                    RoeSnip.App.AppShell.RenderRate.ApplyX11(120);
+                    double? hz = RoeSnip.Platform.Linux.X11RefreshRate.MaxHz();
+                    int fps = hz is { } rate ? Math.Clamp((int)Math.Round(rate), 30, 360) : 60;
+                    FileLog.Write($"RoeSnip: fastest monitor refresh {(hz is { } r ? r.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + " Hz" : "unknown")}");
+                    if (fps > 60)
+                    {
+                        RoeSnip.App.AppShell.RenderRate.ApplyX11(fps);
+                    }
                 }
+#endif
             })
             .LogToTrace();
 
