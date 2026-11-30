@@ -979,9 +979,39 @@ internal sealed class RecordingChrome : Window
     /// addressed here.</summary>
     private void PositionNearSelection(IntPtr hwnd)
     {
+        // Measure the content here: ActualWidth/Height can still hold the previous state's size.
         double scale = _monitor.DpiX / 96.0;
-        int barWidthPx = Math.Max(1, (int)Math.Ceiling(ActualWidth * scale));
-        int barHeightPx = Math.Max(1, (int)Math.Ceiling(ActualHeight * scale));
+        double desiredW = ActualWidth;
+        double desiredH = ActualHeight;
+        if (Content is UIElement content)
+        {
+            content.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+            if (content.DesiredSize.Width > 0 && content.DesiredSize.Height > 0)
+            {
+                desiredW = content.DesiredSize.Width;
+                desiredH = content.DesiredSize.Height;
+            }
+        }
+        int barWidthPx = Math.Max(1, (int)Math.Ceiling(desiredW * scale));
+        int barHeightPx = Math.Max(1, (int)Math.Ceiling(desiredH * scale));
+
+        // Each state has a different size; keep the side picked first while it still fits so the
+        // panel does not jump between below, above and the side across states.
+        if (_anchor != Anchor.None && TryAnchor(_anchor, barWidthPx, barHeightPx, out int keptX, out int keptY))
+        {
+            NativeMethods.SetWindowPos(hwnd, NativeMethods.HWND_TOPMOST, keptX, keptY, barWidthPx, barHeightPx, NativeMethods.SWP_NOACTIVATE);
+            return;
+        }
+        foreach (var anchor in new[] { Anchor.Below, Anchor.Above, Anchor.Right, Anchor.Left })
+        {
+            if (TryAnchor(anchor, barWidthPx, barHeightPx, out int ax, out int ay))
+            {
+                _anchor = anchor;
+                NativeMethods.SetWindowPos(hwnd, NativeMethods.HWND_TOPMOST, ax, ay, barWidthPx, barHeightPx, NativeMethods.SWP_NOACTIVATE);
+                return;
+            }
+        }
+        _anchor = Anchor.None; // nothing fits outside: clamped placement below, as before
 
         // _selectionPx is already virtual-desktop-absolute - no monitor origin to fold in anymore
         // (used to be "bounds.Left + _selectionPx.Left"; see the class/UpdateSelection doc for the
@@ -1022,6 +1052,30 @@ internal sealed class RecordingChrome : Window
         y = Math.Clamp(y, bounds.Top, Math.Max(bounds.Top, bounds.Bottom - barHeightPx));
 
         NativeMethods.SetWindowPos(hwnd, NativeMethods.HWND_TOPMOST, x, y, barWidthPx, barHeightPx, NativeMethods.SWP_NOACTIVATE);
+    }
+
+    private enum Anchor { None, Below, Above, Right, Left }
+
+    private Anchor _anchor;
+
+    /// <summary>The panel's spot on one side of the selection; false unless it fits fully on
+    /// <see cref="_monitor"/>.</summary>
+    private bool TryAnchor(Anchor anchor, int w, int h, out int x, out int y)
+    {
+        const int gap = 8;
+        var b = _monitor.BoundsPx;
+        int clampX = Math.Clamp(_selectionPx.Left, b.Left, Math.Max(b.Left, b.Right - w));
+        int clampY = Math.Clamp(_selectionPx.Top, b.Top, Math.Max(b.Top, b.Bottom - h));
+        (x, y) = anchor switch
+        {
+            Anchor.Below => (clampX, _selectionPx.Bottom + gap),
+            Anchor.Above => (clampX, _selectionPx.Top - h - gap),
+            Anchor.Right => (_selectionPx.Right + gap, clampY),
+            Anchor.Left => (_selectionPx.Left - w - gap, clampY),
+            _ => (0, 0),
+        };
+        return anchor != Anchor.None
+            && x >= b.Left && y >= b.Top && x + w <= b.Right && y + h <= b.Bottom;
     }
 
     /// <summary>The user dragged or resized the recorded region (RegionOutline): follow it so the

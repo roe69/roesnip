@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using RoeSnip.Capture;
 using RoeSnip.Imaging;
 
@@ -127,6 +128,8 @@ public sealed class Magnifier : FrameworkElement
     public Magnifier()
     {
         IsHitTestVisible = true; // click-to-copy the hex readout
+        // The loupe grid is one small bitmap scaled up: keep its pixels hard-edged.
+        RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.NearestNeighbor);
     }
 
     /// <summary>Updates the sample point. <paramref name="cursorDip"/> is the mouse position in
@@ -225,22 +228,12 @@ public sealed class Magnifier : FrameworkElement
             new Pen(Brushes.DimGray, 1.0),
             widgetRect, 6.0, 6.0);
 
-        // Pixelated loupe: draw each sampled source pixel as a flat-colored square.
+        // Pixelated loupe: the sampled block as one small bitmap scaled up nearest-neighbour. One
+        // draw per pointer move; a rectangle + brush per pixel (961 at radius 15) made drags lag.
         double loupeLeft = x + (widgetWidth - loupeSize) / 2;
         double loupeTop = y + PadDip;
-        for (int dy = -_sampleRadius; dy <= _sampleRadius; dy++)
-        {
-            for (int dx = -_sampleRadius; dx <= _sampleRadius; dx++)
-            {
-                int sx = Math.Clamp(cx + dx, 0, preview.Width - 1);
-                int sy = Math.Clamp(cy + dy, 0, preview.Height - 1);
-                var (pr, pg, pb) = ReadPreviewPixel(preview, sx, sy);
-                var brush = new SolidColorBrush(Color.FromRgb(pr, pg, pb));
-                double swatchX = loupeLeft + (dx + _sampleRadius) * swatchDip;
-                double swatchY = loupeTop + (dy + _sampleRadius) * swatchDip;
-                dc.DrawRectangle(brush, null, new Rect(swatchX, swatchY, swatchDip, swatchDip));
-            }
-        }
+        dc.DrawImage(BuildSampleGrid(preview, cx, cy, _sampleRadius),
+            new Rect(loupeLeft, loupeTop, loupeSize, loupeSize));
 
         // Selection-border preview: while dragging out a new crop selection, show the SAME edge
         // the real on-screen SelectionAdorner draws, mapped into the loupe's zoomed space, so an
@@ -321,6 +314,31 @@ public sealed class Magnifier : FrameworkElement
         double right = loupeLeft + (n.Right - centerX + sampleRadius) * swatchDip;
         double bottom = loupeTop + (n.Bottom - centerY + sampleRadius) * swatchDip;
         return new Rect(new Point(left, top), new Point(right, bottom));
+    }
+
+    /// <summary>The (2r+1)^2 block around (cx, cy) as a BGR32 bitmap, edges clamped.</summary>
+    private static BitmapSource BuildSampleGrid(SdrImage preview, int cx, int cy, int radius)
+    {
+        int side = radius * 2 + 1;
+        var pixels = new byte[side * side * 4];
+        var src = preview.Pixels;
+        for (int dy = -radius; dy <= radius; dy++)
+        {
+            int sy = Math.Clamp(cy + dy, 0, preview.Height - 1);
+            for (int dx = -radius; dx <= radius; dx++)
+            {
+                int sx = Math.Clamp(cx + dx, 0, preview.Width - 1);
+                int s = sy * preview.Stride + sx * 4;
+                int d = ((dy + radius) * side + dx + radius) * 4;
+                pixels[d] = src[s];
+                pixels[d + 1] = src[s + 1];
+                pixels[d + 2] = src[s + 2];
+                pixels[d + 3] = 0xFF;
+            }
+        }
+        var bitmap = BitmapSource.Create(side, side, 96, 96, PixelFormats.Bgr32, null, pixels, side * 4);
+        bitmap.Freeze();
+        return bitmap;
     }
 
     private static (byte R, byte G, byte B) ReadPreviewPixel(SdrImage preview, int x, int y)

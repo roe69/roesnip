@@ -350,6 +350,7 @@ public sealed class TrayApp : ITrayNotifier
         // and pipe listener are live - otherwise an unanswered dialog on an auto-start-at-login app
         // leaves it with no tray icon and second-instance signals going nowhere until answered.
         _settings = ResolvePrintScreenConsent(_settings);
+        MaybeDefaultRunAtStartup();
 
         _hotkeyManager = new HotkeyManager(() => TriggerCapture());
         _hotkeyManager.Register(_settings);
@@ -588,6 +589,36 @@ public sealed class TrayApp : ITrayNotifier
         }
         menu.Close();
         return null;
+    }
+
+    /// <summary>Without a resident PrintScreen does nothing, so the installed copy starts at login
+    /// by default. Applied once per install; unticking it in Settings afterwards sticks. The
+    /// elevated startup task already starts it at login and keeps the Run key cleared.</summary>
+    private void MaybeDefaultRunAtStartup()
+    {
+        if (_settings.RunAtStartupDefaulted || !UpdateManager.IsInstalled)
+        {
+            return;
+        }
+
+        try
+        {
+            bool elevatedTask = ElevationManager.IsElevatedTaskInstalled();
+            var updated = _settings with { RunAtStartup = true, RunAtStartupDefaulted = true };
+            if (!elevatedTask)
+            {
+                StartupManager.SetRunAtStartup(true);
+            }
+            SettingsStore.Save(updated);
+            _settings = updated;
+            FileLog.Write(elevatedTask
+                ? "RoeSnip: start at login left to the elevated startup task (default)"
+                : "RoeSnip: start at login turned on (default)");
+        }
+        catch (Exception ex)
+        {
+            FileLog.Write($"RoeSnip: could not turn on start at login: {ex.Message}");
+        }
     }
 
     /// <summary>The one-time PrintScreen/Snipping-Tool consent flow (docs/architecture.md), applicable only
