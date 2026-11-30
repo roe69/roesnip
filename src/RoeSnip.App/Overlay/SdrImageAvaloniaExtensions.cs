@@ -26,4 +26,20 @@ public static class SdrImageAvaloniaExtensions
         }
         return wb;
     }
+
+    /// <summary>Immutable copy for display, uploaded to the GPU once. Premul: capture pixels are
+    /// opaque, so the bytes are the same and Skia skips the unpremultiply pass on upload.</summary>
+    public static Bitmap ToDisplayBitmap(this SdrImage image)
+    {
+        var handle = System.Runtime.InteropServices.GCHandle.Alloc(image.Pixels, System.Runtime.InteropServices.GCHandleType.Pinned);
+        try
+        {
+            return new Bitmap(PixelFormat.Bgra8888, AlphaFormat.Premul, handle.AddrOfPinnedObject(),
+                new PixelSize(image.Width, image.Height), new Vector(96, 96), image.Stride);
+        }
+        finally
+        {
+            handle.Free();
+        }
+    }
 }

@@ -98,13 +98,23 @@ public sealed class RegionOutline : Window
     private void UpdateLinuxInputShape()
     {
 #if LINUX_BACKEND
-        if (OperatingSystem.IsLinux() && TryGetPlatformHandle() is { } handle)
+        // The shape is window-relative: a move keeps it, only a new size needs one (each call opens
+        // an X connection, too slow for every drag step).
+        var size = (_selectionPx.Width, _selectionPx.Height);
+        if (size == _shapedSize)
         {
-            RoeSnip.Platform.Linux.X11FrameWindow.SetBandInputShape(handle.Handle,
-                _selectionPx.Width + BandPx * 2, _selectionPx.Height + BandPx * 2, BandPx);
+            return;
+        }
+        if (OperatingSystem.IsLinux() && TryGetPlatformHandle() is { } handle
+            && RoeSnip.Platform.Linux.X11FrameWindow.SetBandInputShape(handle.Handle,
+                _selectionPx.Width + BandPx * 2, _selectionPx.Height + BandPx * 2, BandPx))
+        {
+            _shapedSize = size;
         }
 #endif
     }
+
+    private (int, int) _shapedSize = (-1, -1);
 
     /// <summary>Screen pixel of a pointer event: the window origin this class last set plus the
     /// event's window-relative position.</summary>
@@ -142,7 +152,7 @@ public sealed class RegionOutline : Window
         var (x, y) = ScreenPx(e);
         if (_drag == DragKind.None)
         {
-            _element.Cursor = new Cursor(CursorTypeFor(ZoneAt(x, y, modifierHeld: false)));
+            _element.Cursor = RoeSnip.App.Overlay.StandardCursors.Of(CursorTypeFor(ZoneAt(x, y, modifierHeld: false)));
             return;
         }
         var next = ApplyDrag(_drag, _dragStartSel, x - _dragStartCursorX, y - _dragStartCursorY);
@@ -257,7 +267,7 @@ public sealed class RegionOutline : Window
         {
             ApplyTransparent(wantTransparent);
         }
-        _element.Cursor = new Cursor(CursorTypeFor(kind));
+        _element.Cursor = RoeSnip.App.Overlay.StandardCursors.Of(CursorTypeFor(kind));
 
         if (!wantTransparent && leftDown && !_wasLeftDown)
         {

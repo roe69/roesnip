@@ -109,7 +109,7 @@ public partial class OverlayWindow : Window
     /// field (O4 audit fix) so it can be explicitly disposed - WriteableBitmap owns native/GPU
     /// backing memory that isn't reliably freed just by dropping the Image control's Source
     /// reference on a window that may never even finish showing.</summary>
-    private WriteableBitmap? _previewBitmap;
+    private Bitmap? _previewBitmap;
 
     /// <summary>A mouse-down that would start a new selection is treated as a *click* (color
     /// inspection) until the cursor has travelled at least this many physical pixels - only then
@@ -357,7 +357,7 @@ public partial class OverlayWindow : Window
         // Nearest-neighbor scaling for the frozen preview, same as the WPF version's
         // BitmapScalingMode.NearestNeighbor - on an all-96-DPI machine this is a 1:1 blit anyway.
         RenderOptions.SetBitmapInterpolationMode(_previewImage, BitmapInterpolationMode.None);
-        _previewBitmap = preview.ToAvaloniaBitmap();
+        _previewBitmap = preview.ToDisplayBitmap();
         _previewImage.Source = _previewBitmap;
         _annotations.PreviewSource = preview; // Pixelate tool mosaics these pixels (raw SdrImage, not the Avalonia bitmap)
         _magnifier.SampleRadius = Magnifier.MaxSampleRadius; // every session opens at max zoom out
@@ -1955,7 +1955,7 @@ public partial class OverlayWindow : Window
         {
             if (_dragMode == DragMode.SelectedMove)
             {
-                Cursor = new Cursor(StandardCursorType.Hand);
+                Cursor = StandardCursors.Of(StandardCursorType.Hand);
                 return;
             }
             if (_dragMode == DragMode.SelectedResize)
@@ -1983,7 +1983,7 @@ public partial class OverlayWindow : Window
                 }
                 if (HitEditableForTool(_lastHoverPx, interiorGrab: IsGrabModifierHeld(_lastKeyModifiers)) is not null)
                 {
-                    Cursor = new Cursor(StandardCursorType.Hand);
+                    Cursor = StandardCursors.Of(StandardCursorType.Hand);
                     return;
                 }
             }
@@ -1992,7 +1992,7 @@ public partial class OverlayWindow : Window
                 // The blur/pixelate tool drags out a region like the area selector, so its cursor
                 // is a fixed crosshair - NOT the brush circle whose diameter tracks the block size.
                 // Scrolling the block size must not grow or shrink the crosshair.
-                Cursor = new Cursor(StandardCursorType.Cross);
+                Cursor = StandardCursors.Of(StandardCursorType.Cross);
                 return;
             }
             Cursor = _toolCursorCache.GetOrCreate(_currentTool, _currentColor, _currentStrokeWidth);
@@ -2005,22 +2005,22 @@ public partial class OverlayWindow : Window
         switch (_dragMode)
         {
             case DragMode.Move:
-                Cursor = new Cursor(StandardCursorType.Hand);
+                Cursor = StandardCursors.Of(StandardCursorType.Hand);
                 return;
             case DragMode.Resize:
                 Cursor = CursorForHandle(_activeHandle);
                 return;
             case DragMode.NewSelection:
-                Cursor = new Cursor(StandardCursorType.Cross); // dragging out a new rect: stay crosshair
+                Cursor = StandardCursors.Of(StandardCursorType.Cross); // dragging out a new rect: stay crosshair
                 return;
             case DragMode.SpanningMove:
-                Cursor = new Cursor(StandardCursorType.Hand);
+                Cursor = StandardCursors.Of(StandardCursorType.Hand);
                 return;
             case DragMode.SpanningResize:
                 Cursor = CursorForHandle(_activeHandle);
                 return;
             case DragMode.SelectedMove:
-                Cursor = new Cursor(StandardCursorType.Hand);
+                Cursor = StandardCursors.Of(StandardCursorType.Hand);
                 return;
             case DragMode.SelectedResize:
                 Cursor = CursorForHandle(_activeHandle);
@@ -2045,37 +2045,37 @@ public partial class OverlayWindow : Window
     {
         if (shape is null || shape.PointsPx.Count < 2)
         {
-            return new Cursor(StandardCursorType.TopLeftCorner);
+            return StandardCursors.Of(StandardCursorType.TopLeftCorner);
         }
         var d = shape.PointsPx[1] - shape.PointsPx[0];
         double adx = Math.Abs(d.X), ady = Math.Abs(d.Y);
         if (adx >= ady * 2.414)
         {
-            return new Cursor(StandardCursorType.SizeWestEast);
+            return StandardCursors.Of(StandardCursorType.SizeWestEast);
         }
         if (ady >= adx * 2.414)
         {
-            return new Cursor(StandardCursorType.SizeNorthSouth);
+            return StandardCursors.Of(StandardCursorType.SizeNorthSouth);
         }
         return (d.X > 0) == (d.Y > 0)
-            ? new Cursor(StandardCursorType.TopLeftCorner)
-            : new Cursor(StandardCursorType.TopRightCorner);
+            ? StandardCursors.Of(StandardCursorType.TopLeftCorner)
+            : StandardCursors.Of(StandardCursorType.TopRightCorner);
     }
 
     /// <summary>Maps a selection hit-test result to the matching Avalonia cursor: Hand over the
     /// body, the directional resize cursor over each handle, and Cross for None.</summary>
     private static Cursor CursorForHandle(SelectionHandle handle) => handle switch
     {
-        SelectionHandle.Body => new Cursor(StandardCursorType.Hand),
-        SelectionHandle.TopLeft => new Cursor(StandardCursorType.TopLeftCorner),
-        SelectionHandle.TopRight => new Cursor(StandardCursorType.TopRightCorner),
-        SelectionHandle.BottomLeft => new Cursor(StandardCursorType.BottomLeftCorner),
-        SelectionHandle.BottomRight => new Cursor(StandardCursorType.BottomRightCorner),
-        SelectionHandle.Top => new Cursor(StandardCursorType.SizeNorthSouth),
-        SelectionHandle.Bottom => new Cursor(StandardCursorType.SizeNorthSouth),
-        SelectionHandle.Left => new Cursor(StandardCursorType.SizeWestEast),
-        SelectionHandle.Right => new Cursor(StandardCursorType.SizeWestEast),
-        _ => new Cursor(StandardCursorType.Cross),
+        SelectionHandle.Body => StandardCursors.Of(StandardCursorType.Hand),
+        SelectionHandle.TopLeft => StandardCursors.Of(StandardCursorType.TopLeftCorner),
+        SelectionHandle.TopRight => StandardCursors.Of(StandardCursorType.TopRightCorner),
+        SelectionHandle.BottomLeft => StandardCursors.Of(StandardCursorType.BottomLeftCorner),
+        SelectionHandle.BottomRight => StandardCursors.Of(StandardCursorType.BottomRightCorner),
+        SelectionHandle.Top => StandardCursors.Of(StandardCursorType.SizeNorthSouth),
+        SelectionHandle.Bottom => StandardCursors.Of(StandardCursorType.SizeNorthSouth),
+        SelectionHandle.Left => StandardCursors.Of(StandardCursorType.SizeWestEast),
+        SelectionHandle.Right => StandardCursors.Of(StandardCursorType.SizeWestEast),
+        _ => StandardCursors.Of(StandardCursorType.Cross),
     };
 
     /// <summary>Static (non-drag) Select-tool hover cursor - mirrors the click priority in
@@ -2105,7 +2105,7 @@ public partial class OverlayWindow : Window
 
         if (HitEditableForTool(px, interiorGrab: IsGrabModifierHeld(_lastKeyModifiers)) is not null)
         {
-            return new Cursor(StandardCursorType.Hand);
+            return StandardCursors.Of(StandardCursorType.Hand);
         }
 
         return CursorForHandle(cropHandle); // Body -> Hand, None -> Cross
