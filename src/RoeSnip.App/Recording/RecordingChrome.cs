@@ -801,8 +801,8 @@ public sealed class RecordingChrome : Window
         };
         if (anchor == Anchor.OtherMonitor)
         {
-            // Off Windows nothing can exclude this window from the screencast.
-            return !OperatingSystem.IsWindows() && TryPlaceOnOtherScreen(selection, w, h, out position);
+            // Only Linux records our own windows (Windows WDA and macOS SCK leave them out).
+            return OperatingSystem.IsLinux() && TryPlaceOnOtherScreen(selection, w, h, out position);
         }
         return position.X >= b.Left && position.Y >= b.Top
             && position.X + w <= b.Right && position.Y + h <= b.Bottom;

@@ -40,7 +40,8 @@ namespace RoeSnip.App.Recording;
 ///
 /// Linux (X11/XWayland): an override-redirect window whose X input shape is the band only, so the
 /// inner passes clicks through; band drags arrive as ordinary pointer events. No Shift/Ctrl move
-/// from inside there. macOS: not constructed (RecordingOrchestrator), no outline.</summary>
+/// from inside there. macOS: same pointer path; its transparent pixels let clicks through, so
+/// the inner is never painted there.</summary>
 public sealed class RegionOutline : Window
 {
     private const int BandPx = 8;
@@ -79,7 +80,7 @@ public sealed class RegionOutline : Window
         Focusable = false;
         Cursor = new Cursor(StandardCursorType.Arrow);
 
-        _element = new OutlineElement { Selection = selectionPx, ShowInnerTint = true };
+        _element = new OutlineElement { Selection = selectionPx, ShowInnerTint = !OperatingSystem.IsMacOS() };
         Content = _element;
 
         Opened += OnOpened;
@@ -181,7 +182,7 @@ public sealed class RegionOutline : Window
     public void SetInteractionMode(bool allowResize)
     {
         _allowResize = allowResize;
-        _element.ShowInnerTint = allowResize;
+        _element.ShowInnerTint = allowResize && !OperatingSystem.IsMacOS(); // macOS: any painted inner pixel would take the clicks
         _element.InvalidateVisual();
     }
 
@@ -189,7 +190,7 @@ public sealed class RegionOutline : Window
     {
         MoveWindowToSelection();
 
-        if (OperatingSystem.IsLinux())
+        if (!OperatingSystem.IsWindows()) // Linux: input shape = band; macOS: fully transparent pixels pass clicks through
         {
             PointerPressed += OnLinuxPointerPressed;
             PointerMoved += OnLinuxPointerMoved;

@@ -135,7 +135,7 @@ public sealed class RecordingOrchestrator
         _session.PausedChanged += _chrome.SetPaused;
         _session.Ended += OnEnded;
 
-        if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
+        if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
         {
             _outline = new RegionOutline(session.Monitor, session.SelectionPx);
             _outline.RegionChanged += rect =>
@@ -604,12 +604,12 @@ public sealed class RecordingOrchestrator
         active.AdvanceOnPrtScr();
     }
 
-    /// <summary>Off Windows the screencast records our windows too. When the panel has no spot
+    /// <summary>Linux screencasts record our windows too (WDA / SCK leave them out elsewhere). When the panel has no spot
     /// outside the selection (one monitor, area filling it) it shrinks to a small stop button for
     /// the capture; the full panel comes back on stop (button or PrintScreen).</summary>
     private void CaptureWithChromeAway(Action begin)
     {
-        bool compact = !OperatingSystem.IsWindows() && !_chrome.HasSpotOutsideSelection;
+        bool compact = OperatingSystem.IsLinux() && !_chrome.HasSpotOutsideSelection;
         if (!compact)
         {
             begin();
