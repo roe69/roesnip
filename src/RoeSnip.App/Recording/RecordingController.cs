@@ -393,6 +393,11 @@ public sealed class RecordingSession
     /// alive so Resume can continue it). Size never changes mid-take.</summary>
     public void UpdateSelection(RectPhysical newSelectionPx)
     {
+        if (_phase == Phase.Setup && _recorder is null)
+        {
+            _selectionPx = newSelectionPx; // Setup resizes too; the take is sized at Start
+            return;
+        }
         _selectionPx = RectPhysical.FromSize(newSelectionPx.Left, newSelectionPx.Top, _selectionPx.Width, _selectionPx.Height);
         _recorder?.SetOrigin(_selectionPx.Left, _selectionPx.Top);
     }

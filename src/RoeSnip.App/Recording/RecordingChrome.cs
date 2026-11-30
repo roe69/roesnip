@@ -173,7 +173,6 @@ public sealed class RecordingChrome : Window
         Cursor = new Cursor(StandardCursorType.Arrow);
         SizeToContent = SizeToContent.WidthAndHeight;
         Position = new PixelPoint(-100000, -100000); // placed for real once Opened/Rendered gives us a size
-
         _redDot = new Ellipse
         {
             Width = 10,
@@ -435,7 +434,19 @@ public sealed class RecordingChrome : Window
         _donePanel.Children.Add(_doneReuseRow);
         _donePanel.Children.Add(doneRow);
 
+        // Recording with the panel over the selection (Linux, no room outside it): only this small
+        // stop button is shown, since the screencast records our windows.
+        _compactStopButton = BuildIconButton(Icons.Stop, "Stop recording (PrintScreen)", isDanger: false, filled: true, size: 11);
+        _compactStopButton.Margin = new Thickness(4);
+        _compactStopButton.IsVisible = false;
+        _compactStopButton.Click += (_, _) =>
+        {
+            if (_state == ChromeState.Setup) StartRequested?.Invoke();
+            else if (_state == ChromeState.Recording) StopRequested?.Invoke();
+        };
+
         var root = new Grid();
+        root.Children.Add(_compactStopButton);
         root.Children.Add(_normalPanel);
         root.Children.Add(_confirmPanel);
         root.Children.Add(_donePanel);
@@ -705,36 +716,120 @@ public sealed class RecordingChrome : Window
     /// this class's own doc comment for why that swap is safe here.</summary>
     private void PositionNearSelection()
     {
+        // Measure here: Bounds is not laid out yet on Opened (a first placement from it once sent
+        // the panel to another monitor before it settled).
+        var content = Content as Control;
+        content?.Measure(Size.Infinity);
+        var desired = content?.DesiredSize ?? Bounds.Size;
         double scale = _monitor.DpiX / 96.0;
-        int barWidthPx = Math.Max(1, (int)Math.Ceiling(Bounds.Width * scale));
-        int barHeightPx = Math.Max(1, (int)Math.Ceiling(Bounds.Height * scale));
+        int w = Math.Max(1, (int)Math.Ceiling(desired.Width * scale));
+        int h = Math.Max(1, (int)Math.Ceiling(desired.Height * scale));
 
         var bounds = _monitor.BoundsPx;
-        int selLeft = bounds.Left + _selectionPx.Left;
-        int selRight = bounds.Left + _selectionPx.Right;
-        int selTop = bounds.Top + _selectionPx.Top;
-        int selBottom = bounds.Top + _selectionPx.Bottom;
+        var selection = new PixelRect(bounds.Left + _selectionPx.Left, bounds.Top + _selectionPx.Top,
+            _selectionPx.Width, _selectionPx.Height);
 
-        const int gap = 8;
-        int x = selLeft;
-        int y = selBottom + gap;
-        bool fitsBelow = y + barHeightPx <= bounds.Bottom;
-        if (!fitsBelow)
+        // Each state has a different size; keep the side picked first while it still fits so the
+        // panel does not jump between below, the right and another monitor across states.
+        if (_anchor != Anchor.None && TryAnchor(_anchor, selection, w, h, out var kept))
         {
-            y = selTop - barHeightPx - gap;
+            Position = kept;
+            return;
         }
-        bool fitsAbove = y >= bounds.Top;
-
-        if (!fitsBelow && !fitsAbove)
+        foreach (var anchor in new[] { Anchor.Below, Anchor.Above, Anchor.Right, Anchor.Left, Anchor.OtherMonitor })
         {
-            y = Math.Clamp(selTop, bounds.Top, Math.Max(bounds.Top, bounds.Bottom - barHeightPx));
-            x = selRight + gap + barWidthPx <= bounds.Right ? selRight + gap : selLeft - gap - barWidthPx;
+            if (TryAnchor(anchor, selection, w, h, out var position))
+            {
+                if (anchor == Anchor.OtherMonitor && _anchor != Anchor.OtherMonitor)
+                {
+                    RoeSnip.Core.Diagnostics.FileLog.Write(
+                        $"RoeSnip: recording panel on another monitor at {position.X},{position.Y} (no room outside the selection)");
+                }
+                _anchor = anchor;
+                Position = position;
+                return;
+            }
         }
 
-        x = Math.Clamp(x, bounds.Left, Math.Max(bounds.Left, bounds.Right - barWidthPx));
-        y = Math.Clamp(y, bounds.Top, Math.Max(bounds.Top, bounds.Bottom - barHeightPx));
+        // Nothing outside the selection: over it (Windows excludes the panel from the capture).
+        _anchor = Anchor.None;
+        if (_compactStopButton.IsVisible && _overSelectionPosition is { } menuCorner)
+        {
+            Position = menuCorner; // the small stop button takes the full panel's top-left corner
+            return;
+        }
+        var over = new PixelPoint(
+            Math.Clamp(selection.X, bounds.Left, Math.Max(bounds.Left, bounds.Right - w)),
+            Math.Clamp(selection.Bottom - h - Gap, bounds.Top, Math.Max(bounds.Top, bounds.Bottom - h)));
+        _overSelectionPosition = over;
+        Position = over;
+    }
 
-        Position = new PixelPoint(x, y);
+    private PixelPoint? _overSelectionPosition;
+
+    private const int Gap = 8;
+
+    private enum Anchor { None, Below, Above, Right, Left, OtherMonitor }
+
+    private Anchor _anchor;
+
+    /// <summary>False when the last placement had to put the panel over the selection.</summary>
+    public bool HasSpotOutsideSelection => _anchor != Anchor.None;
+
+    private readonly Button _compactStopButton;
+    private bool _compactWhileRecording;
+
+    /// <summary>While recording, show only a small stop button (the panel sits over the take).</summary>
+    public void SetCompactWhileRecording(bool compact)
+    {
+        _compactWhileRecording = compact;
+        ApplyState();
+    }
+
+    private bool TryAnchor(Anchor anchor, PixelRect selection, int w, int h, out PixelPoint position)
+    {
+        var b = _monitor.BoundsPx;
+        int clampX = Math.Clamp(selection.X, b.Left, Math.Max(b.Left, b.Right - w));
+        int clampY = Math.Clamp(selection.Y, b.Top, Math.Max(b.Top, b.Bottom - h));
+        position = anchor switch
+        {
+            Anchor.Below => new PixelPoint(clampX, selection.Bottom + Gap),
+            Anchor.Above => new PixelPoint(clampX, selection.Y - h - Gap),
+            Anchor.Right => new PixelPoint(selection.Right + Gap, clampY),
+            Anchor.Left => new PixelPoint(selection.X - w - Gap, clampY),
+            _ => default,
+        };
+        if (anchor == Anchor.OtherMonitor)
+        {
+            // Off Windows nothing can exclude this window from the screencast.
+            return !OperatingSystem.IsWindows() && TryPlaceOnOtherScreen(selection, w, h, out position);
+        }
+        return position.X >= b.Left && position.Y >= b.Top
+            && position.X + w <= b.Right && position.Y + h <= b.Bottom;
+    }
+
+    /// <summary>Bottom-centre of the monitor nearest the selection that does not overlap it.</summary>
+    private bool TryPlaceOnOtherScreen(PixelRect selection, int width, int height, out PixelPoint position)
+    {
+        position = default;
+        var center = selection.Center;
+        long best = long.MaxValue;
+        foreach (var screen in Screens.All)
+        {
+            var b = screen.Bounds;
+            if (b.Intersects(selection) || b.Width < width || b.Height < height)
+            {
+                continue;
+            }
+            long dx = b.Center.X - center.X, dy = b.Center.Y - center.Y;
+            long d = dx * dx + dy * dy;
+            if (d < best)
+            {
+                best = d;
+                position = new PixelPoint(b.X + (b.Width - width) / 2, Math.Max(b.Y, b.Bottom - height - 48));
+            }
+        }
+        return best != long.MaxValue;
     }
 
     /// <summary>Re-anchors once the pending layout pass from a content/state change has actually
@@ -778,6 +873,21 @@ public sealed class RecordingChrome : Window
     public void TakeKeyboardFocus()
     {
         Activate();
+#if LINUX_BACKEND
+        // Mutter refuses Avalonia's application-source activation (stale timestamp): ask as a pager.
+        if (OperatingSystem.IsLinux() && TryGetPlatformHandle() is { } handle)
+        {
+            RoeSnip.Platform.Linux.X11Activation.Activate(handle.Handle);
+            // The Reviewing layout moves the panel in the same moment; ask again if it did not stick.
+            DispatcherTimer.RunOnce(() =>
+            {
+                if (!IsActive && IsVisible)
+                {
+                    RoeSnip.Platform.Linux.X11Activation.Activate(handle.Handle);
+                }
+            }, TimeSpan.FromMilliseconds(150));
+        }
+#endif
         DispatcherTimer.RunOnce(
             () => RoeSnip.Core.Diagnostics.FileLog.Write($"RoeSnip: review chrome asked for keyboard focus (active={IsActive})"),
             TimeSpan.FromMilliseconds(500));
@@ -847,9 +957,14 @@ public sealed class RecordingChrome : Window
 
     private void ApplyState()
     {
+        // Setup too: the orchestrator turns this on just before the capture starts, so the first
+        // frame already shows the small button, and off again when a take ends.
+        bool compact = _compactWhileRecording && _state != ChromeState.Reviewing
+            && !_showingRestartConfirm && !_showingDonePrompt;
+        _compactStopButton.IsVisible = compact;
         _confirmPanel.IsVisible = _showingRestartConfirm;
         _donePanel.IsVisible = _showingDonePrompt;
-        _normalPanel.IsVisible = !_showingRestartConfirm && !_showingDonePrompt;
+        _normalPanel.IsVisible = !_showingRestartConfirm && !_showingDonePrompt && !compact;
 
         _redDot.IsVisible = _state == ChromeState.Recording;
 

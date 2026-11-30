@@ -38,13 +38,9 @@ namespace RoeSnip.App.Recording;
 /// GetAsyncKeyState(VK_LBUTTON) on the same poll rather than a WM_LBUTTONDOWN/UP subclass hook, for
 /// the same "no window-procedure subclassing" reason above.
 ///
-/// Windows-only: X11/Wayland/macOS have no WS_EX_TRANSPARENT equivalent portable through Avalonia,
-/// and Wayland forbids a client positioning its own window at all (same accepted-limitation class as
-/// FlashDimmer's own window parking). RecordingOrchestrator only constructs this class when
-/// OperatingSystem.IsWindows() is true; on every other OS a recording proceeds with NO region
-/// boundary marker and no drag-to-move/resize UI - the take itself (RegionRecorder/RecordingChrome)
-/// is unaffected, this is purely the missing visual/interactive outline (docs/parity.md item 21's own
-/// note).</summary>
+/// Linux (X11/XWayland): an override-redirect window whose X input shape is the band only, so the
+/// inner passes clicks through; band drags arrive as ordinary pointer events. No Shift/Ctrl move
+/// from inside there. macOS: not constructed (RecordingOrchestrator), no outline.</summary>
 public sealed class RegionOutline : Window
 {
     private const int BandPx = 8;
@@ -88,6 +84,85 @@ public sealed class RegionOutline : Window
 
         Opened += OnOpened;
         Closed += (_, _) => { _poll?.Stop(); _poll = null; };
+
+#if LINUX_BACKEND
+        if (OperatingSystem.IsLinux() && TryGetPlatformHandle() is { } handle)
+        {
+            RoeSnip.Platform.Linux.X11FrameWindow.SetOverrideRedirect(handle.Handle);
+        }
+#endif
+    }
+
+    // ---------- Linux: input shape limits clicks to the band; drags come as pointer events ----------
+
+    private void UpdateLinuxInputShape()
+    {
+#if LINUX_BACKEND
+        if (OperatingSystem.IsLinux() && TryGetPlatformHandle() is { } handle)
+        {
+            RoeSnip.Platform.Linux.X11FrameWindow.SetBandInputShape(handle.Handle,
+                _selectionPx.Width + BandPx * 2, _selectionPx.Height + BandPx * 2, BandPx);
+        }
+#endif
+    }
+
+    /// <summary>Screen pixel of a pointer event: the window origin this class last set plus the
+    /// event's window-relative position.</summary>
+    private (int X, int Y) ScreenPx(PointerEventArgs e)
+    {
+        double scale = Math.Max(1.0, RenderScaling);
+        var p = e.GetPosition(this);
+        var b = _monitor.BoundsPx;
+        return (b.Left + _selectionPx.Left - BandPx + (int)Math.Round(p.X * scale),
+            b.Top + _selectionPx.Top - BandPx + (int)Math.Round(p.Y * scale));
+    }
+
+    private void OnLinuxPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        {
+            return;
+        }
+        var (x, y) = ScreenPx(e);
+        var kind = ZoneAt(x, y, modifierHeld: false);
+        if (kind == DragKind.None)
+        {
+            return;
+        }
+        _drag = kind;
+        _dragStartCursorX = x;
+        _dragStartCursorY = y;
+        _dragStartSel = _selectionPx;
+        e.Pointer.Capture(_element);
+        e.Handled = true;
+    }
+
+    private void OnLinuxPointerMoved(object? sender, PointerEventArgs e)
+    {
+        var (x, y) = ScreenPx(e);
+        if (_drag == DragKind.None)
+        {
+            _element.Cursor = new Cursor(CursorTypeFor(ZoneAt(x, y, modifierHeld: false)));
+            return;
+        }
+        var next = ApplyDrag(_drag, _dragStartSel, x - _dragStartCursorX, y - _dragStartCursorY);
+        if (next != _selectionPx)
+        {
+            _selectionPx = next;
+            _element.Selection = next;
+            _element.InvalidateVisual();
+            MoveWindowToSelection();
+            RegionChanged?.Invoke(next);
+        }
+    }
+
+    private void OnLinuxPointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (_drag != DragKind.None)
+        {
+            _drag = DragKind.None;
+            e.Pointer.Capture(null);
+        }
     }
 
     /// <summary>Setup vs capturing. In Setup the band resizes and a Shift/Ctrl-held inner shows the
@@ -104,6 +179,13 @@ public sealed class RegionOutline : Window
     {
         MoveWindowToSelection();
 
+        if (OperatingSystem.IsLinux())
+        {
+            PointerPressed += OnLinuxPointerPressed;
+            PointerMoved += OnLinuxPointerMoved;
+            PointerReleased += OnLinuxPointerReleased;
+            return;
+        }
         if (!OperatingSystem.IsWindows())
         {
             return; // no click-through mechanism to poll for - see class doc comment
@@ -131,6 +213,7 @@ public sealed class RegionOutline : Window
         Position = new PixelPoint(b.Left + _selectionPx.Left - BandPx, b.Top + _selectionPx.Top - BandPx);
         Width = outerW / scale;
         Height = outerH / scale;
+        UpdateLinuxInputShape();
     }
 
     // ---------- Windows-only poll: zone classification, WS_EX_TRANSPARENT toggle, drag state machine ----------

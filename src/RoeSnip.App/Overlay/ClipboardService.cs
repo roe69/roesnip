@@ -143,8 +143,15 @@ public static class ClipboardService
         var storageFile = await topLevel.StorageProvider.TryGetFileFromPathAsync(new Uri(fullPath))
             ?? throw new InvalidOperationException($"Could not resolve {fullPath} for the clipboard.");
 
+        var item = DataTransferItem.Create(DataFormat.File, storageFile);
+        if (OperatingSystem.IsLinux())
+        {
+            // Avalonia offers only text/uri-list; GNOME Files and GTK apps paste files from this one.
+            item.Set(DataFormat.CreateBytesPlatformFormat("x-special/gnome-copied-files"),
+                System.Text.Encoding.UTF8.GetBytes("copy\n" + new Uri(fullPath).AbsoluteUri));
+        }
         var dataTransfer = new DataTransfer();
-        dataTransfer.Add(DataTransferItem.Create(DataFormat.File, storageFile));
+        dataTransfer.Add(item);
         await clipboard.SetDataAsync(dataTransfer);
     }
 

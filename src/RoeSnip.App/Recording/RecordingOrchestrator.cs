@@ -65,7 +65,7 @@ public sealed class RecordingOrchestrator
     private readonly RecordingSession _session;
     private readonly ITrayNotifier? _notifier;
     private readonly RecordingChrome _chrome;
-    private readonly RegionOutline? _outline; // Windows-only - see that class's own doc comment
+    private readonly RegionOutline? _outline; // Windows and Linux - see that class's own doc comment
     private readonly DispatcherTimer _elapsedTimer;
     // Reviewing-only Ctrl+C hook (Windows only - see ReviewCopyHook), installed on entering
     // Reviewing and disposed by every path that leaves it.
@@ -98,10 +98,20 @@ public sealed class RecordingOrchestrator
             settings.RecordMicrophone && micSupported, settings.RecordSystemAudio && systemAudioSupported,
             micSupported, systemAudioSupported, preset, clampedFps);
 
-        _chrome.StartRequested += () => _session.BeginCapture();
+        _chrome.StartRequested += () => CaptureWithChromeAway(_session.BeginCapture);
         _chrome.StopRequested += () => _session.StopCaptureToReview();
         _chrome.PauseRequested += () => _session.Pause();
-        _chrome.ResumeRequested += () => _session.Resume();
+        _chrome.ResumeRequested += () =>
+        {
+            if (_session.IsReviewing)
+            {
+                CaptureWithChromeAway(_session.Resume); // back to Capturing
+            }
+            else
+            {
+                _session.Resume();
+            }
+        };
         _chrome.RestartConfirmed += () => _session.Restart();
         _chrome.SaveRequested += () => Save();
         _chrome.ShareRequested += () => RequestShare();
@@ -125,7 +135,7 @@ public sealed class RecordingOrchestrator
         _session.PausedChanged += _chrome.SetPaused;
         _session.Ended += OnEnded;
 
-        if (OperatingSystem.IsWindows())
+        if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
         {
             _outline = new RegionOutline(session.Monitor, session.SelectionPx);
             _outline.RegionChanged += rect =>
@@ -152,6 +162,7 @@ public sealed class RecordingOrchestrator
                 // left to copy. The hook deliberately SURVIVES the finished-take prompt, which is
                 // not a phase change - see CopyOnCtrlC.
                 DisposeReviewCopyHook();
+                _chrome.SetCompactWhileRecording(false);
                 _chrome.HideDonePrompt();
                 _chrome.EnterSetup();
                 _outline?.SetInteractionMode(allowResize: true);
@@ -593,11 +604,27 @@ public sealed class RecordingOrchestrator
         active.AdvanceOnPrtScr();
     }
 
+    /// <summary>Off Windows the screencast records our windows too. When the panel has no spot
+    /// outside the selection (one monitor, area filling it) it shrinks to a small stop button for
+    /// the capture; the full panel comes back on stop (button or PrintScreen).</summary>
+    private void CaptureWithChromeAway(Action begin)
+    {
+        bool compact = !OperatingSystem.IsWindows() && !_chrome.HasSpotOutsideSelection;
+        if (!compact)
+        {
+            begin();
+            return;
+        }
+        FileLog.Write("RoeSnip: recording panel reduced to a stop button while capturing (no room outside the selection)");
+        _chrome.SetCompactWhileRecording(true);
+        DispatcherTimer.RunOnce(begin, TimeSpan.FromMilliseconds(100)); // let the small button paint first
+    }
+
     private void AdvanceOnPrtScr()
     {
         if (_session.IsSetup)
         {
-            _session.BeginCapture();
+            CaptureWithChromeAway(_session.BeginCapture);
         }
         else if (_session.IsCapturing)
         {

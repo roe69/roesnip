@@ -1018,10 +1018,9 @@ existing WPF test suite is the proof.
       overlay apps use). Functionally equivalent contract (interior click-through, band/handles
       hit-testable, Setup=resize/Capturing+Reviewing=move-only), same ZoneAt/ApplyDrag math ported
       verbatim, same even-dimension/min-size/single-clamp rules - just no genuine per-pixel alpha
-      semantics to replicate. Windows-only: RecordingOrchestrator only constructs it when
-      OperatingSystem.IsWindows() is true; non-Windows recordings proceed with NO region boundary
-      marker and no drag-to-move/resize UI (the take itself is unaffected - GIF-only per item
-      19/20's own degrade), a new accepted limitation (see below).
+      semantics to replicate. Windows and Linux (X11/XWayland: override-redirect window whose X
+      input shape is the band, band drags via pointer events; no Shift/Ctrl move from inside).
+      macOS recordings have no region boundary marker or drag UI (accepted limitation).
       RecordingController.cs (item 20's file) gained PhaseChanged/PausedChanged/Ended events, a
       public RecordingSessionPhase mirror of the private Phase enum, Monitor/SelectionPx/Format/
       Elapsed properties, Restart() (WPF's RestartTake - hard-stop, discard, back to Setup WITHOUT
