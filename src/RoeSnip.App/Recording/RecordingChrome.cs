@@ -734,7 +734,50 @@ public sealed class RecordingChrome : Window
         x = Math.Clamp(x, bounds.Left, Math.Max(bounds.Left, bounds.Right - barWidthPx));
         y = Math.Clamp(y, bounds.Top, Math.Max(bounds.Top, bounds.Bottom - barHeightPx));
 
+        // Off Windows nothing can exclude this window from the screencast, so a panel over the
+        // selection is recorded. Move it to another monitor when it does not fit outside.
+        var panel = new PixelRect(x, y, barWidthPx, barHeightPx);
+        var selection = new PixelRect(selLeft, selTop, selRight - selLeft, selBottom - selTop);
+        if (!OperatingSystem.IsWindows() && panel.Intersects(selection)
+            && TryPlaceOnOtherScreen(selection, barWidthPx, barHeightPx, out var elsewhere))
+        {
+            if (!_loggedMovedOffSelection)
+            {
+                _loggedMovedOffSelection = true;
+                RoeSnip.Core.Diagnostics.FileLog.Write(
+                    $"RoeSnip: recording panel moved to another monitor at {elsewhere.X},{elsewhere.Y} (no room outside the selection)");
+            }
+            Position = elsewhere;
+            return;
+        }
+
         Position = new PixelPoint(x, y);
+    }
+
+    private bool _loggedMovedOffSelection;
+
+    /// <summary>Bottom-centre of the monitor nearest the selection that does not overlap it.</summary>
+    private bool TryPlaceOnOtherScreen(PixelRect selection, int width, int height, out PixelPoint position)
+    {
+        position = default;
+        var center = selection.Center;
+        long best = long.MaxValue;
+        foreach (var screen in Screens.All)
+        {
+            var b = screen.Bounds;
+            if (b.Intersects(selection) || b.Width < width || b.Height < height)
+            {
+                continue;
+            }
+            long dx = b.Center.X - center.X, dy = b.Center.Y - center.Y;
+            long d = dx * dx + dy * dy;
+            if (d < best)
+            {
+                best = d;
+                position = new PixelPoint(b.X + (b.Width - width) / 2, Math.Max(b.Y, b.Bottom - height - 48));
+            }
+        }
+        return best != long.MaxValue;
     }
 
     /// <summary>Re-anchors once the pending layout pass from a content/state change has actually
@@ -778,6 +821,21 @@ public sealed class RecordingChrome : Window
     public void TakeKeyboardFocus()
     {
         Activate();
+#if LINUX_BACKEND
+        // Mutter refuses Avalonia's application-source activation (stale timestamp): ask as a pager.
+        if (OperatingSystem.IsLinux() && TryGetPlatformHandle() is { } handle)
+        {
+            RoeSnip.Platform.Linux.X11Activation.Activate(handle.Handle);
+            // The Reviewing layout moves the panel in the same moment; ask again if it did not stick.
+            DispatcherTimer.RunOnce(() =>
+            {
+                if (!IsActive && IsVisible)
+                {
+                    RoeSnip.Platform.Linux.X11Activation.Activate(handle.Handle);
+                }
+            }, TimeSpan.FromMilliseconds(150));
+        }
+#endif
         DispatcherTimer.RunOnce(
             () => RoeSnip.Core.Diagnostics.FileLog.Write($"RoeSnip: review chrome asked for keyboard focus (active={IsActive})"),
             TimeSpan.FromMilliseconds(500));
