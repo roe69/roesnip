@@ -40,6 +40,7 @@ internal sealed class ScreenCastSession
     private readonly object _gate = new();
     private Task<Live?>? _opening;
     private Live? _live;
+    private Live? _stalledLive; // a node of it sent no fresh frame: the next Acquire reopens
     private string? _deniedReason;     // the user cancelled the dialog: never re-ask this process
     private string? _lastFailure;      // last open failed (retried after RetryAfterFailureMs)
     private string? _unsupportedReason; // the desktop cannot screencast: never retried this process
@@ -167,6 +168,12 @@ internal sealed class ScreenCastSession
         Task<Live?> task;
         lock (_gate)
         {
+            // A wedged session is reopened only with a token: without one the reopen shows the dialog.
+            if (_live is { IsDead: false } stalled && ReferenceEquals(_stalledLive, stalled) && HasSavedToken
+                && Environment.TickCount64 - _lastOpenStartTick >= ReopenMinIntervalMs)
+            {
+                DropLiveLocked("a node stopped sending frames");
+            }
             if (_live is { IsDead: false } live) { reason = ""; return live; }
             if (_live is not null) DropLiveLocked("a stream died");
             if (_unsupportedReason is not null) { reason = _unsupportedReason; return null; }
@@ -237,6 +244,20 @@ internal sealed class ScreenCastSession
                 (_forceDialogNext ? " with the share dialog" : " with the saved token"));
             DropLiveLocked("monitor topology changed");
             _opening = StartOpenLocked(monitorsSignature);
+        }
+    }
+
+    /// <summary>A woken node sent no fresh frame even after re-activations: the session is wedged
+    /// (seen after login: every capture failed until GNOME closed the session at screen lock).
+    /// The next <see cref="Acquire"/> reopens it silently from the saved token (not now: the other
+    /// monitors of this capture may still be reading its streams).</summary>
+    public void ReportStalledNode(Live live, uint nodeId)
+    {
+        lock (_gate)
+        {
+            if (!ReferenceEquals(_live, live) || ReferenceEquals(_stalledLive, live)) return;
+            _stalledLive = live;
+            FileLog.Write($"RoeSnip: screencast {_purpose} node {nodeId} stalled; the next capture reopens the session");
         }
     }
 
@@ -458,25 +479,30 @@ internal sealed class ScreenCastSession
             live.TouchAll(IdleAfterOpen); // streams run while the cursor check looks, then idle
             if (cursorMode == ScreenCastPortal.CursorMetadata)
             {
-                // Its own remote (no dialog on a started session): a dup of the gst fd shares the
-                // socket, and two PipeWire cores on one socket break each other (seen live: the gst
-                // streams' nodes vanished and the cursor streams failed "Buffer allocation failed").
-                CloseSafeHandle? cursorFd = null;
-                try
+                // Off the open's path: at login this remote took 75 s once, and captures wait on the open.
+                var liveForCursor = live;
+                _ = Task.Run(async () =>
                 {
-                    cursorFd = await portal.OpenPipeWireRemoteAsync(sessionPath, new Dictionary<string, object>()).ConfigureAwait(false);
-                }
-                catch (Exception ex)
-                {
-                    FileLog.Write($"RoeSnip: screencast cursor metadata: unavailable (second OpenPipeWireRemote failed: {ex.Message})");
-                }
-                if (cursorFd is not null)
-                {
-                    using (cursorFd) // the reader connects on its own dup
+                    // Its own remote (no dialog on a started session): a dup of the gst fd shares the
+                    // socket, and two PipeWire cores on one socket break each other (seen live: the gst
+                    // streams' nodes vanished and the cursor streams failed "Buffer allocation failed").
+                    CloseSafeHandle? cursorFd = null;
+                    try
                     {
-                        StartCursorMetadata(live, cursorFd.DangerousGetHandle().ToInt32(), geometries);
+                        cursorFd = await portal.OpenPipeWireRemoteAsync(sessionPath, new Dictionary<string, object>()).ConfigureAwait(false);
                     }
-                }
+                    catch (Exception ex)
+                    {
+                        FileLog.Write($"RoeSnip: screencast cursor metadata: unavailable (second OpenPipeWireRemote failed: {ex.Message})");
+                    }
+                    if (cursorFd is not null)
+                    {
+                        using (cursorFd) // the reader connects on its own dup
+                        {
+                            if (!liveForCursor.IsDead) StartCursorMetadata(liveForCursor, cursorFd.DangerousGetHandle().ToInt32(), geometries);
+                        }
+                    }
+                });
             }
             else
             {
@@ -579,6 +605,7 @@ internal sealed class ScreenCastSession
             return;
         }
         live.Cursor = reader;
+        live.IdleCursorOfIdleNodes();
         _ = Task.Run(async () =>
         {
             await Task.Delay(CursorMetaCheckAfter).ConfigureAwait(false);
@@ -673,6 +700,24 @@ internal sealed class ScreenCastSession
         }
 
         private object NodeLock(uint nodeId) => _nodeLocks.GetOrAdd(nodeId, _ => new object());
+
+        /// <summary>Cursor streams start running; a reader that starts after its nodes went idle would
+        /// keep them streaming for the session's life (mutter copying frames, and wakes that send no
+        /// fresh frame). Stops the cursor stream of every node that is idle now.</summary>
+        public void IdleCursorOfIdleNodes()
+        {
+            foreach (var g in Geometries)
+            {
+                lock (NodeLock(g.NodeId))
+                {
+                    bool active;
+                    lock (_activityGate) active = _activity.IsActive(g.NodeId);
+                    if (active) continue;
+                    try { Cursor?.SetActive(g.NodeId, false); }
+                    catch (Exception ex) { FileLog.Write($"RoeSnip: screencast cursor node {g.NodeId} set_active(False) failed: {ex.Message}"); }
+                }
+            }
+        }
 
         /// <summary>Wakes every node (the pointer can be on any monitor). True when one was idle.</summary>
         public bool WakeAll(TimeSpan linger)

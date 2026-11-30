@@ -43,6 +43,7 @@ public sealed class ScreenCastCapturer : IScreenCapturer
         }, out int kicks);
         if (!fresh)
         {
+            ScreenCastSession.Snapshot.ReportStalledNode(live, nodeId);
             throw new CaptureException($"screencast node {nodeId} sent no fresh frame in {watch.ElapsedMilliseconds} ms");
         }
         FileLog.Write($"RoeSnip: screencast node {nodeId} woke, fresh frame in {watch.ElapsedMilliseconds} ms" +
