@@ -2043,5 +2043,4 @@ because a correct implementation needs live hardware this repo cannot exercise.
   Start at login: the installed WPF copy (`%LOCALAPPDATA%\RoeSnip\RoeSnip.exe`) turns RunAtStartup
   on once (WPF settings flag `RunAtStartupDefaulted`; WPF keeps its own settings record, so not
   the Core `LinuxRunAtStartupDefaulted` key); with the elevated startup task installed it only sets
-  the flag. Log `start at login turned on (default)`. Avalonia on Windows/macOS still defaults it
-  only on Linux.
+  the flag. Log `start at login turned on (default)`.
