@@ -705,56 +705,75 @@ public sealed class RecordingChrome : Window
     /// this class's own doc comment for why that swap is safe here.</summary>
     private void PositionNearSelection()
     {
+        // Measure here: Bounds is not laid out yet on Opened (a first placement from it once sent
+        // the panel to another monitor before it settled).
+        var content = Content as Control;
+        content?.Measure(Size.Infinity);
+        var desired = content?.DesiredSize ?? Bounds.Size;
         double scale = _monitor.DpiX / 96.0;
-        int barWidthPx = Math.Max(1, (int)Math.Ceiling(Bounds.Width * scale));
-        int barHeightPx = Math.Max(1, (int)Math.Ceiling(Bounds.Height * scale));
+        int w = Math.Max(1, (int)Math.Ceiling(desired.Width * scale));
+        int h = Math.Max(1, (int)Math.Ceiling(desired.Height * scale));
 
         var bounds = _monitor.BoundsPx;
-        int selLeft = bounds.Left + _selectionPx.Left;
-        int selRight = bounds.Left + _selectionPx.Right;
-        int selTop = bounds.Top + _selectionPx.Top;
-        int selBottom = bounds.Top + _selectionPx.Bottom;
+        var selection = new PixelRect(bounds.Left + _selectionPx.Left, bounds.Top + _selectionPx.Top,
+            _selectionPx.Width, _selectionPx.Height);
 
-        const int gap = 8;
-        int x = selLeft;
-        int y = selBottom + gap;
-        bool fitsBelow = y + barHeightPx <= bounds.Bottom;
-        if (!fitsBelow)
+        // Each state has a different size; keep the side picked first while it still fits so the
+        // panel does not jump between below, the right and another monitor across states.
+        if (_anchor != Anchor.None && TryAnchor(_anchor, selection, w, h, out var kept))
         {
-            y = selTop - barHeightPx - gap;
-        }
-        bool fitsAbove = y >= bounds.Top;
-
-        if (!fitsBelow && !fitsAbove)
-        {
-            y = Math.Clamp(selTop, bounds.Top, Math.Max(bounds.Top, bounds.Bottom - barHeightPx));
-            x = selRight + gap + barWidthPx <= bounds.Right ? selRight + gap : selLeft - gap - barWidthPx;
-        }
-
-        x = Math.Clamp(x, bounds.Left, Math.Max(bounds.Left, bounds.Right - barWidthPx));
-        y = Math.Clamp(y, bounds.Top, Math.Max(bounds.Top, bounds.Bottom - barHeightPx));
-
-        // Off Windows nothing can exclude this window from the screencast, so a panel over the
-        // selection is recorded. Move it to another monitor when it does not fit outside.
-        var panel = new PixelRect(x, y, barWidthPx, barHeightPx);
-        var selection = new PixelRect(selLeft, selTop, selRight - selLeft, selBottom - selTop);
-        if (!OperatingSystem.IsWindows() && panel.Intersects(selection)
-            && TryPlaceOnOtherScreen(selection, barWidthPx, barHeightPx, out var elsewhere))
-        {
-            if (!_loggedMovedOffSelection)
-            {
-                _loggedMovedOffSelection = true;
-                RoeSnip.Core.Diagnostics.FileLog.Write(
-                    $"RoeSnip: recording panel moved to another monitor at {elsewhere.X},{elsewhere.Y} (no room outside the selection)");
-            }
-            Position = elsewhere;
+            Position = kept;
             return;
         }
+        foreach (var anchor in new[] { Anchor.Below, Anchor.Above, Anchor.Right, Anchor.Left, Anchor.OtherMonitor })
+        {
+            if (TryAnchor(anchor, selection, w, h, out var position))
+            {
+                if (anchor == Anchor.OtherMonitor && _anchor != Anchor.OtherMonitor)
+                {
+                    RoeSnip.Core.Diagnostics.FileLog.Write(
+                        $"RoeSnip: recording panel on another monitor at {position.X},{position.Y} (no room outside the selection)");
+                }
+                _anchor = anchor;
+                Position = position;
+                return;
+            }
+        }
 
-        Position = new PixelPoint(x, y);
+        // Nothing outside the selection: over it (Windows excludes the panel from the capture).
+        _anchor = Anchor.None;
+        Position = new PixelPoint(
+            Math.Clamp(selection.X, bounds.Left, Math.Max(bounds.Left, bounds.Right - w)),
+            Math.Clamp(selection.Bottom - h - Gap, bounds.Top, Math.Max(bounds.Top, bounds.Bottom - h)));
     }
 
-    private bool _loggedMovedOffSelection;
+    private const int Gap = 8;
+
+    private enum Anchor { None, Below, Above, Right, Left, OtherMonitor }
+
+    private Anchor _anchor;
+
+    private bool TryAnchor(Anchor anchor, PixelRect selection, int w, int h, out PixelPoint position)
+    {
+        var b = _monitor.BoundsPx;
+        int clampX = Math.Clamp(selection.X, b.Left, Math.Max(b.Left, b.Right - w));
+        int clampY = Math.Clamp(selection.Y, b.Top, Math.Max(b.Top, b.Bottom - h));
+        position = anchor switch
+        {
+            Anchor.Below => new PixelPoint(clampX, selection.Bottom + Gap),
+            Anchor.Above => new PixelPoint(clampX, selection.Y - h - Gap),
+            Anchor.Right => new PixelPoint(selection.Right + Gap, clampY),
+            Anchor.Left => new PixelPoint(selection.X - w - Gap, clampY),
+            _ => default,
+        };
+        if (anchor == Anchor.OtherMonitor)
+        {
+            // Off Windows nothing can exclude this window from the screencast.
+            return !OperatingSystem.IsWindows() && TryPlaceOnOtherScreen(selection, w, h, out position);
+        }
+        return position.X >= b.Left && position.Y >= b.Top
+            && position.X + w <= b.Right && position.Y + h <= b.Bottom;
+    }
 
     /// <summary>Bottom-centre of the monitor nearest the selection that does not overlap it.</summary>
     private bool TryPlaceOnOtherScreen(PixelRect selection, int width, int height, out PixelPoint position)
