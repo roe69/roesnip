@@ -173,7 +173,6 @@ public sealed class RecordingChrome : Window
         Cursor = new Cursor(StandardCursorType.Arrow);
         SizeToContent = SizeToContent.WidthAndHeight;
         Position = new PixelPoint(-100000, -100000); // placed for real once Opened/Rendered gives us a size
-
         _redDot = new Ellipse
         {
             Width = 10,
@@ -435,7 +434,19 @@ public sealed class RecordingChrome : Window
         _donePanel.Children.Add(_doneReuseRow);
         _donePanel.Children.Add(doneRow);
 
+        // Recording with the panel over the selection (Linux, no room outside it): only this small
+        // stop button is shown, since the screencast records our windows.
+        _compactStopButton = BuildIconButton(Icons.Stop, "Stop recording (PrintScreen)", isDanger: false, filled: true, size: 11);
+        _compactStopButton.Margin = new Thickness(4);
+        _compactStopButton.IsVisible = false;
+        _compactStopButton.Click += (_, _) =>
+        {
+            if (_state == ChromeState.Setup) StartRequested?.Invoke();
+            else if (_state == ChromeState.Recording) StopRequested?.Invoke();
+        };
+
         var root = new Grid();
+        root.Children.Add(_compactStopButton);
         root.Children.Add(_normalPanel);
         root.Children.Add(_confirmPanel);
         root.Children.Add(_donePanel);
@@ -742,16 +753,38 @@ public sealed class RecordingChrome : Window
 
         // Nothing outside the selection: over it (Windows excludes the panel from the capture).
         _anchor = Anchor.None;
-        Position = new PixelPoint(
+        if (_compactStopButton.IsVisible && _overSelectionPosition is { } menuCorner)
+        {
+            Position = menuCorner; // the small stop button takes the full panel's top-left corner
+            return;
+        }
+        var over = new PixelPoint(
             Math.Clamp(selection.X, bounds.Left, Math.Max(bounds.Left, bounds.Right - w)),
             Math.Clamp(selection.Bottom - h - Gap, bounds.Top, Math.Max(bounds.Top, bounds.Bottom - h)));
+        _overSelectionPosition = over;
+        Position = over;
     }
+
+    private PixelPoint? _overSelectionPosition;
 
     private const int Gap = 8;
 
     private enum Anchor { None, Below, Above, Right, Left, OtherMonitor }
 
     private Anchor _anchor;
+
+    /// <summary>False when the last placement had to put the panel over the selection.</summary>
+    public bool HasSpotOutsideSelection => _anchor != Anchor.None;
+
+    private readonly Button _compactStopButton;
+    private bool _compactWhileRecording;
+
+    /// <summary>While recording, show only a small stop button (the panel sits over the take).</summary>
+    public void SetCompactWhileRecording(bool compact)
+    {
+        _compactWhileRecording = compact;
+        ApplyState();
+    }
 
     private bool TryAnchor(Anchor anchor, PixelRect selection, int w, int h, out PixelPoint position)
     {
@@ -924,9 +957,14 @@ public sealed class RecordingChrome : Window
 
     private void ApplyState()
     {
+        // Setup too: the orchestrator turns this on just before the capture starts, so the first
+        // frame already shows the small button, and off again when a take ends.
+        bool compact = _compactWhileRecording && _state != ChromeState.Reviewing
+            && !_showingRestartConfirm && !_showingDonePrompt;
+        _compactStopButton.IsVisible = compact;
         _confirmPanel.IsVisible = _showingRestartConfirm;
         _donePanel.IsVisible = _showingDonePrompt;
-        _normalPanel.IsVisible = !_showingRestartConfirm && !_showingDonePrompt;
+        _normalPanel.IsVisible = !_showingRestartConfirm && !_showingDonePrompt && !compact;
 
         _redDot.IsVisible = _state == ChromeState.Recording;
 
