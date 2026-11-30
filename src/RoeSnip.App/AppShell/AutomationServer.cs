@@ -97,6 +97,7 @@ public static class AutomationProtocol
             case "state":
             case "trigger":
             case "escape":
+            case "bench": // optional "ms" (default 2000): drag-render benchmark, see HandleBench
                 return null;
 
             case "select":
@@ -526,6 +527,7 @@ internal sealed class AutomationServer
                 "settings" => HandleSettings(request),
                 "lastcapture" => HandleLastCapture(request),
                 "zoom" => HandleZoom(request),
+                "bench" => HandleBench(request),
                 "toast" => HandleToast(request),
                 "tray" => AutomationProtocol.BuildError(
                     "tray: this port's tray menu is a native menu the OS owns, so it cannot be opened programmatically"),
@@ -596,6 +598,23 @@ internal sealed class AutomationServer
             return AutomationProtocol.BuildError(error);
         }
         return AutomationProtocol.SerializeState(PollUntil(s => s.Mode == "setup"));
+    }
+
+    /// <summary>`bench`: animates a live selection drag on the overlay for "ms" (default 2000, max
+    /// 8000) and reports the frames rendered and the worst frame gap.</summary>
+    private string HandleBench(JsonObject request)
+    {
+        int ms = request["ms"] is null ? 2000 : Math.Clamp(AutomationProtocol.GetInt(request, "ms"), 200, 8000);
+        var task = InvokeOnUi(() => OverlayController.BenchForAutomation(ms));
+        if (task is null)
+        {
+            return AutomationProtocol.BuildError("bench requires an active overlay session (use trigger first)");
+        }
+        if (!task.Wait(TimeSpan.FromMilliseconds(ms + 5000)))
+        {
+            return AutomationProtocol.BuildError("bench did not finish (no frames rendered?)");
+        }
+        return new JsonObject { ["ok"] = true, ["bench"] = task.Result }.ToJsonString();
     }
 
     private string HandleZoom(JsonObject request)

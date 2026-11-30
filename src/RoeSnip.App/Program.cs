@@ -950,6 +950,17 @@ public static class Program
         => AppBuilder.Configure<App>()
             .UsePlatformDetect()
             .WithInterFont()
+            // Avalonia's default GPU cache (~28 MB) is smaller than the frozen screenshots of a
+            // multi-monitor overlay (14.7 MB per 2560x1440 monitor), so Skia evicted and
+            // re-uploaded them on every frame of a drag.
+            .With(new SkiaOptions { MaxGpuResourceSizeBytes = 512L * 1024 * 1024 })
+            .AfterPlatformServicesSetup(_ =>
+            {
+                if (OperatingSystem.IsLinux())
+                {
+                    RoeSnip.App.AppShell.RenderRate.ApplyX11(120);
+                }
+            })
             .LogToTrace();
 
     private static void EnsurePlatformAssembliesLoaded()

@@ -78,6 +78,8 @@ public static class OverlayController
         return session is null ? "no active overlay session" : session.SetSelectionForAutomation(virtualDesktopPx);
     }
 
+    internal static Task<string>? BenchForAutomation(int ms) => s_activeSession?.BenchForAutomation(ms);
+
     internal static string? CancelForAutomation()
     {
         var session = s_activeSession;
@@ -1707,6 +1709,47 @@ public static class OverlayController
             OnSpanningCandidate(window, normalized, preserveSize: false);
             FinalizeNewSelectionDrag(window); // applies the same too-small-cancel rule a real pointer-up would
             return null;
+        }
+
+        /// <summary>`bench` automation command: moves a live selection every rendered frame through
+        /// the same OnSpanningCandidate path a drag uses, for <paramref name="ms"/>, and reports the
+        /// frames the window actually rendered. Measures drawing cost without synthetic input.</summary>
+        internal Task<string> BenchForAutomation(int ms)
+        {
+            var window = _activeWindow ?? _windows.FirstOrDefault();
+            var done = new TaskCompletionSource<string>();
+            if (window is null)
+            {
+                done.SetResult("no overlay window");
+                return done.Task;
+            }
+            var b = window.Monitor.BoundsPx;
+            OnSelectionStarted(window);
+            long start = System.Diagnostics.Stopwatch.GetTimestamp(), last = start;
+            int frames = 0;
+            double maxGapMs = 0;
+            void Frame(TimeSpan _)
+            {
+                long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                maxGapMs = Math.Max(maxGapMs, System.Diagnostics.Stopwatch.GetElapsedTime(last, now).TotalMilliseconds);
+                last = now;
+                double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start, now).TotalMilliseconds;
+                if (elapsed >= ms)
+                {
+                    FinalizeNewSelectionDrag(window);
+                    done.SetResult(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                        $"{frames} frames in {elapsed:F0} ms ({frames * 1000.0 / elapsed:F0} fps), worst gap {maxGapMs:F1} ms"));
+                    return;
+                }
+                frames++;
+                int offset = (int)(Math.Sin(elapsed / 300.0) * b.Width / 6);
+                var rect = RectPhysical.FromSize(b.Left + b.Width / 4 + offset, b.Top + b.Height / 4,
+                    b.Width / 3, b.Height / 3 + offset / 4);
+                OnSpanningCandidate(window, rect, preserveSize: false);
+                window.RequestAnimationFrame(Frame);
+            }
+            window.RequestAnimationFrame(Frame);
+            return done.Task;
         }
 
         internal string? CancelForAutomation()
