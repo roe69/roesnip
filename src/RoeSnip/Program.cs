@@ -81,6 +81,7 @@ public sealed record RoeSnipSettings
     public double? ToneMapKneeOverride { get; init; } = null;     // null => ToneMapper default (0.90)
     public double? ToneMapPeakOverride { get; init; } = null;     // null => derive from monitor
     public bool RunAtStartup { get; init; } = false;
+    public bool RunAtStartupDefaulted { get; init; } = false;     // RunAtStartup turned on once by default for the installed copy
     public bool CopyOnSelect { get; init; } = false;              // confirming a selection also performs Copy
     public bool PrintScreenPromptAnswered { get; init; } = false; // one-time PrtScr/Snipping-Tool consent dialog already answered
     public bool ColorPickerEnabled { get; init; } = false;        // false => no click-to-pick, no ColorPickerWindow, no loupe colour codes

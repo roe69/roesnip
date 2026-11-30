@@ -2029,3 +2029,19 @@ because a correct implementation needs live hardware this repo cannot exercise.
   (`UrlLauncherEnvironment`) and no inherited descriptors, macOS runs open, Windows uses the shell;
   every outcome is logged (`open url (<source>) <url>: <opener> exit N`). Avalonia toasts log
   `toast clicked` and `toast closed after N ms (click|timeout, limit N ms)`.
+- [x] 38-wpf-port-2026-12-01 (WPF ported, not built or run here): four Avalonia changes checked
+  against the WPF app.
+  Recording panel spot: WPF `RecordingChrome.PositionNearSelection` measures its content and keeps
+  the first side that fit (below / above / right / left of the selection) across Setup, Recording,
+  Reviewing and prompts while it still fits; nothing fits -> the old clamped placement. No
+  other-monitor step on Windows: WDA keeps the panel out of the recording.
+  Setup resize: WPF already records the resized size (`OnRegionMoved` stores the whole rect and
+  `BeginCapture` sizes the recorder from it); no change.
+  Loupe: WPF already hides it on MouseLeave/Deactivated, so it shows only on the monitor under the
+  pointer; its pixel grid is now one nearest-neighbour bitmap draw like Avalonia's instead of a
+  rectangle + brush per pixel.
+  Start at login: the installed WPF copy (`%LOCALAPPDATA%\RoeSnip\RoeSnip.exe`) turns RunAtStartup
+  on once (WPF settings flag `RunAtStartupDefaulted`; WPF keeps its own settings record, so not
+  the Core `LinuxRunAtStartupDefaulted` key); with the elevated startup task installed it only sets
+  the flag. Log `start at login turned on (default)`. Avalonia on Windows/macOS still defaults it
+  only on Linux.
