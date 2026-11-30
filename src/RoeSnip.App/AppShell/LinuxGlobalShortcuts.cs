@@ -426,6 +426,7 @@ public sealed class LinuxGlobalShortcuts : IDisposable
         if (accel is null)
         {
             FileLog.Write($"RoeSnip: hotkey virtual key 0x{virtualKey:X} has no GNOME accelerator.");
+            GnomeShellExtension.WriteConfig(null, null);
             SetActive(false);
             return;
         }
@@ -438,6 +439,7 @@ public sealed class LinuxGlobalShortcuts : IDisposable
         if (GnomeShellHolder(modifiers, virtualKey) is string held)
         {
             FileLog.Write($"RoeSnip: GNOME still binds {accel} to {held}; not adding the RoeSnip keybinding.");
+            GnomeShellExtension.WriteConfig(null, null);
             _gnomeAccel = null;
             SetActive(false);
             return;
@@ -478,6 +480,7 @@ public sealed class LinuxGlobalShortcuts : IDisposable
             if (LinuxShortcutFormat.IsRoeSnipCaptureCommand(command))
             {
                 FileLog.Write($"RoeSnip: GNOME custom shortcut {path} already runs '{command}' ({binding}); leaving it.");
+                GnomeShellExtension.WriteConfig(null, null); // the user's own shortcut runs RoeSnip
                 Kind = Mechanism.UserShortcut;
                 TriggerDescription = binding;
                 _gnomeAccel = accel;
@@ -489,6 +492,7 @@ public sealed class LinuxGlobalShortcuts : IDisposable
             {
                 FileLog.Write(
                     $"RoeSnip: GNOME custom shortcut {path} already uses {accel} ('{command}'); not adding the RoeSnip keybinding.");
+                GnomeShellExtension.WriteConfig(null, null);
                 SetActive(false);
                 return;
             }
@@ -496,9 +500,14 @@ public sealed class LinuxGlobalShortcuts : IDisposable
 
         string ours = LinuxShortcutFormat.GnomeCustomKeybindingSchema + ":" + LinuxShortcutFormat.GnomeRoeSnipPath;
         string captureCommand = LinuxShortcutFormat.CaptureCommand(exe);
+        // Once the shell extension runs it owns the key (it also works over shell menus); the gsd
+        // keybinding keeps its entry with an empty binding so the two never fight over the grab.
+        GnomeShellExtension.Prepare();
+        bool extensionActive = GnomeShellExtension.IsActive();
         bool ok = Gsettings("set", ours, "name", LinuxShortcutFormat.GVariantString("RoeSnip capture")) is not null
             && Gsettings("set", ours, "command", LinuxShortcutFormat.GVariantString(captureCommand)) is not null
-            && Gsettings("set", ours, "binding", LinuxShortcutFormat.GVariantString(accel)) is not null;
+            && Gsettings("set", ours, "binding", LinuxShortcutFormat.GVariantString(extensionActive ? "" : accel)) is not null;
+        GnomeShellExtension.WriteConfig(accel, captureCommand);
 
         var merged = LinuxShortcutFormat.MergeKeybindingList(list, LinuxShortcutFormat.GnomeRoeSnipPath);
         if (ok && merged is not null)
@@ -508,7 +517,9 @@ public sealed class LinuxGlobalShortcuts : IDisposable
         }
 
         FileLog.Write(ok
-            ? $"RoeSnip: GNOME custom keybinding 'roesnip' set: {accel} -> {captureCommand}"
+            ? (extensionActive
+                ? $"RoeSnip: GNOME Shell extension owns {accel} -> {captureCommand} (custom keybinding left unbound)"
+                : $"RoeSnip: GNOME custom keybinding 'roesnip' set: {accel} -> {captureCommand}")
             : "RoeSnip: GNOME custom keybinding 'roesnip' could not be written (gsettings set failed).");
         Kind = Mechanism.GnomeKeybinding;
         TriggerDescription = accel;
