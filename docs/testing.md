@@ -134,6 +134,14 @@ mouse wheel uses (`OverlayWindow.ApplyLoupeRadius`), so `state` then shows the m
 `loupeRadius`/`pointerScale`. Errors outside an overlay session. The zoom is per session; nothing
 persists.
 
+#### `bench` (cross-platform app only)
+
+`{"cmd":"bench","ms":2000}` (200-8000, default 2000) moves a live selection on the overlay every
+rendered frame through the same path a drag uses, then answers
+`{"ok":true,"bench":"N frames in T ms (F fps), worst gap G ms"}`. Run it after `trigger`; it
+measures drawing cost without synthetic input. The first overlay after the app starts shows one
+~110 ms gap (warm-up); compare later runs. A 120 Hz Linux desktop should reach ~120 fps.
+
 #### `toast` (cross-platform app only)
 
 `{"cmd":"toast","text":"..."}` shows an info toast through `TrayApp.ShowToast`, so its placement can
