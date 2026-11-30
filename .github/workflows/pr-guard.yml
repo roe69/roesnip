@@ -3,7 +3,9 @@ name: PR Guard
 # Alerts the owner when a pull request touches what could reach our signing runner or leak a
 # secret: .github/, project/build files, build scripts, helpers/, hooks, credentials, or an added
 # `self-hosted` runner label. Modelled on community-plugins' PR Guard (one sticky comment by
-# github-actions[bot]); advisory only - a human decides.
+# github-actions[bot]); advisory only - a human decides. The owner's own PRs (opened by roe69 from this
+# repo, every commit linked to roe69) get no new comment or @mention, and a .csproj change that only
+# bumps <Version> is never flagged.
 #
 # WHY pull_request_target: the workflow file and this logic always come from the DEFAULT branch,
 # so a PR cannot edit or delete its own judge, and fork PRs get a token that can comment.
@@ -55,6 +57,17 @@ jobs:
           gh api --paginate "repos/$REPO/pulls/$number/files?per_page=100" | jq -s 'add // []' > files.json
           total=$(jq length files.json)
 
+          # The owner's own PR: opened by roe69 from a branch of this repo (not a fork), and every commit
+          # linked to roe69's account (a commit with no linked account or another login counts as foreign).
+          # Its findings stay in the run summary and a warning; no new comment, no @mention.
+          gh api "repos/$REPO/pulls/$number" > pr.json
+          gh api --paginate "repos/$REPO/pulls/$number/commits?per_page=100" | jq -s 'add // []' > commits.json
+          owner_pr=0
+          if jq -e --arg repo "$REPO" '.user.login == "roe69" and .head.repo.full_name == $repo' pr.json > /dev/null \
+            && jq -e 'length > 0 and all(.[]; (.author.login // "") == "roe69")' commits.json > /dev/null; then
+            owner_pr=1
+          fi
+
           # Paths: current AND previous name (a rename hides the real path in previous_filename).
           jq -r '
             def clean: gsub("[`\r\n]"; "?");
@@ -67,7 +80,14 @@ jobs:
                 [ "^helpers/", "native and helper build code" ],
                 [ "\\.(pfx|p12|pem|key|jks|snk|keystore)$|(^|/)\\.env", "credential or key material" ],
                 [ "^(CLAUDE|AGENTS)\\.md$|^\\.claude/", "agent instructions loaded by coding agents" ] ];
+            # A project file whose only changed lines are <Version>X.Y.Z</Version> (a release bump).
+            def version_bump_only:
+              .status == "modified" and (.previous_filename == null) and (.filename | test("\\.csproj$"))
+              and ((.patch // "") | split("\n")
+                   | map(select((startswith("+") or startswith("-")) and ((startswith("+++") or startswith("---")) | not)))
+                   | length > 0 and all(.[]; test("^[+-]\\s*<Version>[0-9]+(\\.[0-9]+){1,3}</Version>\\s*$")));
             .[] | . as $f
+            | select($f | version_bump_only | not)
             | [ $f.filename, ($f.previous_filename // "") ] | map(select(. != "")) as $names
             | path_rules[] as $r
             | select($names | any(test($r[0]; "i")))
@@ -128,6 +148,8 @@ jobs:
           jq -r '.[] | select((.patch // "") == "" and .changes > 0) |"- `\(.filename | gsub("[`\r\n]"; "?"))`: no diff available (binary or too large) - read it by hand"' files.json | sort -u | head -20 > nopatch-hits.txt
 
           marker='<!-- roesnip-pr-guard -->'
+          mention='@roe69 '
+          if [ "$owner_pr" = 1 ]; then mention=''; fi
           flagged=0
           if [ -s path-hits.txt ] || [ -s line-hits.txt ]; then flagged=1; fi
           ascii=0
@@ -137,12 +159,12 @@ jobs:
             echo "## PR Guard"
             echo
             if [ "$flagged" = 0 ] && [ "$ascii" = 1 ]; then
-              echo "@roe69 **Non-ASCII text added.** This repo is plain 7-bit ASCII (no em dashes, curly quotes, arrows or emoji); the local pre-commit hook rejects them. Fix these before merge:"
+              echo "${mention}**Non-ASCII text added.** This repo is plain 7-bit ASCII (no em dashes, curly quotes, arrows or emoji); the local pre-commit hook rejects them. Fix these before merge:"
               echo
               echo "**Non-ASCII added lines**"; echo; cat ascii-hits.txt; echo
               flagged=1
             elif [ "$flagged" = 1 ]; then
-              echo "@roe69 **Needs a human read before merge.** This pull request touches files that can run on our build or signing runner, or content that could leak a secret. The release runner and the signing key are only reachable from a dispatch on main by the owner, so read these before merging:"
+              echo "${mention}**Needs a human read before merge.** This pull request touches files that can run on our build or signing runner, or content that could leak a secret. The release runner and the signing key are only reachable from a dispatch on main by the owner, so read these before merging:"
               echo
               if [ -s path-hits.txt ]; then echo "**Sensitive paths**"; echo; cat path-hits.txt; echo; fi
               if [ -s line-hits.txt ]; then echo "**Added lines**"; echo; cat line-hits.txt; echo; fi
@@ -164,7 +186,10 @@ jobs:
           # one when something is flagged (a new comment notifies), edit it in place when clear.
           old=$(gh api --paginate "repos/$REPO/issues/$number/comments?per_page=100" \
             --jq "[.[] | select(.user.login == \"github-actions[bot]\" and (.body | contains(\"$marker\")))] | last | .id // empty" | tail -n1 || true)
-          if [ "$flagged" = 1 ]; then
+          if [ "$owner_pr" = 1 ]; then
+            echo "Owner's own pull request: findings are in this run's summary; no new comment."
+            [ -z "$old" ] || gh api -X PATCH "repos/$REPO/issues/comments/$old" -F body=@comment.md > /dev/null
+          elif [ "$flagged" = 1 ]; then
             gh api -X POST "repos/$REPO/issues/$number/comments" -F body=@comment.md > /dev/null
             [ -z "$old" ] || gh api -X DELETE "repos/$REPO/issues/comments/$old" > /dev/null || true
           elif [ -n "$old" ]; then
