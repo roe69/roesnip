@@ -65,7 +65,7 @@ public sealed class RecordingOrchestrator
     private readonly RecordingSession _session;
     private readonly ITrayNotifier? _notifier;
     private readonly RecordingChrome _chrome;
-    private readonly RegionOutline? _outline; // Windows-only - see that class's own doc comment
+    private readonly RegionOutline? _outline; // Windows and Linux - see that class's own doc comment
     private readonly DispatcherTimer _elapsedTimer;
     // Reviewing-only Ctrl+C hook (Windows only - see ReviewCopyHook), installed on entering
     // Reviewing and disposed by every path that leaves it.
@@ -125,7 +125,7 @@ public sealed class RecordingOrchestrator
         _session.PausedChanged += _chrome.SetPaused;
         _session.Ended += OnEnded;
 
-        if (OperatingSystem.IsWindows())
+        if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
         {
             _outline = new RegionOutline(session.Monitor, session.SelectionPx);
             _outline.RegionChanged += rect =>
