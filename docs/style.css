@@ -1,22 +1,22 @@
 /* RoeSnip website (GitHub Pages, served from docs/). Plain static pages, no script. */
 :root {
-	--bg: #10161f;
-	--panel: #17202e;
-	--line: #2a3648;
-	--text: #e6ebf2;
-	--muted: #9aa7b8;
-	--accent: #2dd4bf;
-	--accent-text: #06231f;
+	--bg: #0e0e11;
+	--panel: #18181d;
+	--line: #2a2a31;
+	--text: #ededf0;
+	--muted: #a2a2ab;
+	--accent: #ff6b35;
+	--accent-text: #180d07;
 }
 
 @media (prefers-color-scheme: light) {
 	:root {
 		--bg: #ffffff;
-		--panel: #f3f5f8;
-		--line: #d5dbe4;
-		--text: #17202e;
-		--muted: #566275;
-		--accent: #0f766e;
+		--panel: #f4f4f5;
+		--line: #dcdce0;
+		--text: #18181d;
+		--muted: #5c5c66;
+		--accent: #c2410c;
 		--accent-text: #ffffff;
 	}
 }
