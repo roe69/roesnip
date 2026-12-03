@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fix washed out HDR screenshots on Windows 11 and 10 | RoeSnip</title>
+<meta name="description" content="Screenshots look washed out, gray or too bright with HDR on? Why it happens on Windows 11 and 10, and four ways to fix it, from a free HDR screenshot tool to the Snipping Tool setting.">
+<link rel="canonical" href="https://roe69.github.io/roesnip/washed-out-hdr-screenshots/">
+<link rel="icon" type="image/svg+xml" href="../icon.svg">
+<link rel="stylesheet" href="../style.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="RoeSnip">
+<meta property="og:title" content="Fix washed out HDR screenshots on Windows 11 and 10">
+<meta property="og:description" content="Why screenshots look washed out, gray or too bright with HDR on, and four ways to fix it.">
+<meta property="og:url" content="https://roe69.github.io/roesnip/washed-out-hdr-screenshots/">
+<meta property="og:image" content="https://roe69.github.io/roesnip/screenshot.png">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "Why are my screenshots washed out when HDR is on?",
+      "acceptedAnswer": { "@type": "Answer", "text": "With HDR on, Windows draws the desktop at HDR brightness levels. A screenshot tool that copies it as an ordinary 8-bit picture maps those levels wrongly, so the screenshot looks gray, faded or too bright. The tool has to read the full HDR frame and tone-map it to a normal picture." }
+    },
+    {
+      "@type": "Question",
+      "name": "How do I fix washed out HDR screenshots on Windows 11?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Use a screenshot tool that tone-maps HDR, such as the free RoeSnip, or turn on the HDR screenshot color corrector in the Snipping Tool settings, or turn HDR off with Win+Alt+B before taking the screenshot." }
+    },
+    {
+      "@type": "Question",
+      "name": "Why do my HDR screenshots look too bright or blown out?",
+      "acceptedAnswer": { "@type": "Answer", "text": "It is the same problem as washed out screenshots. The HDR brightness levels are copied into a normal picture without being converted, so bright areas clip to white. A tool that tone-maps the HDR frame keeps them." }
+    },
+    {
+      "@type": "Question",
+      "name": "Does the Print Screen key work with HDR?",
+      "acceptedAnswer": { "@type": "Answer", "text": "The key works, but the result depends on the tool that handles it. With RoeSnip installed, PrintScreen takes a correctly tone-mapped screenshot on an HDR monitor." }
+    }
+  ]
+}
+</script>
+</head>
+<body>
+<header class="site">
+	<div class="wrap">
+		<a class="brand" href="../"><img src="../icon.svg" alt="" width="30" height="30">RoeSnip</a>
+		<nav>
+			<a href="./" aria-current="page">Washed out HDR fix</a>
+			<a href="../lightshot-alternative/">Lightshot alternative</a>
+			<a href="../hdr-screenshot-linux/">Linux</a>
+			<a href="https://github.com/roe69/roesnip">GitHub</a>
+		</nav>
+	</div>
+</header>
+
+<main class="wrap">
+	<h1>How to fix washed out HDR screenshots on Windows</h1>
+	<p class="lead">You turn HDR on, take a screenshot, paste it into a chat and it looks gray,
+	faded or far too bright. Here is why that happens on Windows 11 and Windows 10 and how to fix
+	it.</p>
+
+	<h2>Why it happens</h2>
+	<p>With HDR off, the desktop is a normal picture: every pixel is a number from 0 to 255 and a
+	screenshot is a straight copy. With HDR on, Windows draws the desktop with a much wider
+	brightness range. White in a normal window sits at the level you set with the "SDR content
+	brightness" slider, and HDR games and videos go far above it.</p>
+	<p>A screenshot tool that still copies the screen as a 0 to 255 picture gets those levels
+	wrong. Normal windows come out gray and low in contrast, or everything comes out too bright with
+	the highlights clipped to white. The screenshot only looks wrong after you take it, because
+	your monitor was showing the real HDR picture.</p>
+	<p>The fix is to capture the full HDR frame and tone-map it: convert it to a normal picture so
+	that normal content looks exactly as it would on a regular monitor and bright HDR highlights
+	are rolled off instead of clipped.</p>
+
+	<h2>Fix 1: use a screenshot tool that tone-maps HDR</h2>
+	<p><a href="../">RoeSnip</a> is a free, open source screenshot tool built for this. It reads
+	the real HDR frame and converts it with your "SDR content brightness" setting, so the file
+	matches what you saw. It works for the desktop, windowed games, and setups with one HDR and one
+	normal monitor.</p>
+	<ol>
+		<li><a href="https://github.com/roe69/roesnip/releases/latest/download/RoeSnip.exe">Download RoeSnip.exe</a> and double-click it. Nothing else to install.</li>
+		<li>Press <kbd>PrintScreen</kbd> and drag over the area you want.</li>
+		<li>Press <kbd>Ctrl</kbd>+<kbd>C</kbd> to copy or <kbd>Ctrl</kbd>+<kbd>S</kbd> to save a PNG.</li>
+	</ol>
+	<p>It also annotates (arrows, boxes, text, pixelate), records MP4 and GIF, and can keep the
+	untouched HDR original as a .jxr file. Works on Windows 10 version 2004 or newer and
+	Windows 11.</p>
+	<div class="downloads">
+		<a class="btn primary" href="https://github.com/roe69/roesnip/releases/latest/download/RoeSnip.exe">Download RoeSnip for Windows<small>Free, one .exe</small></a>
+	</div>
+
+	<h2>Fix 2: the Snipping Tool HDR setting (Windows 11)</h2>
+	<p>Newer versions of the Windows 11 Snipping Tool have a switch for this. Open the Snipping
+	Tool, click the three dots, open Settings and turn on "HDR screenshot color corrector". It is
+	off by default. Update the Snipping Tool from the Microsoft Store if you do not see it. Results
+	vary between setups: some people report it makes their screenshots too bright, in which case
+	turn it back off and use one of the other fixes. Windows 10 does not have this option.</p>
+
+	<h2>Fix 3: turn HDR off for the screenshot</h2>
+	<p>Press <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>B</kbd> to turn HDR off, take the screenshot, then
+	press it again to turn HDR back on. This always works, but the screen flickers each time and a
+	game may not like HDR changing under it.</p>
+
+	<h2>Fix 4: Xbox Game Bar for games</h2>
+	<p>In an HDR game, press <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>PrintScreen</kbd>. Game Bar saves
+	two files in your Captures folder: a .jxr with the HDR picture and a .png converted for
+	normal screens. It captures the whole game window only, with no region select or drawing.</p>
+
+	<h2>Which one to use</h2>
+	<div class="scroll">
+	<table>
+		<tr><th></th><th>Correct colours</th><th>Pick a region</th><th>Draw on it</th><th>Windows 10</th></tr>
+		<tr><td>RoeSnip</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes (2004 or newer)</td></tr>
+		<tr><td>Snipping Tool with the HDR setting</td><td>On most setups</td><td>Yes</td><td>Yes</td><td>No</td></tr>
+		<tr><td>Turn HDR off first</td><td>Yes</td><td>Depends on the tool</td><td>Depends on the tool</td><td>Yes</td></tr>
+		<tr><td>Xbox Game Bar</td><td>Yes</td><td>No</td><td>No</td><td>Yes</td></tr>
+	</table>
+	</div>
+
+	<h2>Questions</h2>
+	<h3>Why do my HDR screenshots look too bright or blown out instead of gray?</h3>
+	<p>It is the same problem. The HDR brightness levels are copied into a normal picture without
+	being converted. Depending on the tool and your brightness setting the result is either flat
+	and gray or too bright with white areas clipped.</p>
+	<h3>Does the PrintScreen key work with HDR?</h3>
+	<p>The key works, but the result depends on which tool handles it. With RoeSnip installed,
+	PrintScreen takes a correctly converted screenshot.</p>
+	<h3>Can I keep the screenshot in real HDR?</h3>
+	<p>Yes. Turn on "Save HDR copy" in RoeSnip's Settings. It writes a .jxr file with the
+	untouched HDR picture next to the PNG. Most chat apps and websites cannot show .jxr files, so
+	the PNG is the one to share.</p>
+	<h3>Does this also happen with Lightshot, ShareX or Greenshot?</h3>
+	<p>It happens with any tool that copies an HDR desktop as a normal picture without
+	converting it. See <a href="../lightshot-alternative/">RoeSnip as a Lightshot alternative</a>.</p>
+</main>
+
+<footer class="site">
+	<div class="wrap">RoeSnip is free and open source (MIT).
+	<a href="https://github.com/roe69/roesnip">Source on GitHub</a> |
+	<a href="https://github.com/roe69/roesnip/releases/latest">Latest release</a> |
+	<a href="https://github.com/roe69/roesnip/issues/new">Report a problem</a></div>
+</footer>
+</body>
+</html>

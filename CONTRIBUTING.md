@@ -42,7 +42,7 @@ check before push).
 | `src/RoeSnip.Platform.Windows/`, `.Linux/`, `.MacOS/` | Per-OS capture, hotkey and recording backends. |
 | `helpers/scksnap/` | Swift helper for macOS capture and recording. |
 | `tests/` | `RoeSnip.Tests` (WPF), `RoeSnip.Core.Tests`, `RoeSnip.App.Tests`, `RoeSnip.Platform.Windows.Tests`. |
-| `docs/` | `architecture.md`, `testing.md` and `parity.md` (see below). |
+| `docs/` | `architecture.md`, `testing.md` and `parity.md` (see below). Also the website: GitHub Pages serves `docs/` on `main` as https://roe69.github.io/roesnip/ (`index.html`, one folder per guide page, `style.css`, `sitemap.xml`; static HTML, no build). A new page goes in `sitemap.xml` and every page's nav. |
 
 `RoeSnip.App` references `RoeSnip.Platform.Linux` only for Linux builds, so any
 use of `RoeSnip.Platform.Linux.*` in App code must sit inside `#if LINUX_BACKEND`.
