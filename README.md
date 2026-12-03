@@ -19,7 +19,9 @@ It runs on **Windows, Linux and macOS**.
 Website: **[roe69.github.io/roesnip](https://roe69.github.io/roesnip/)**.
 Guides: [fix washed out HDR screenshots](https://roe69.github.io/roesnip/washed-out-hdr-screenshots/),
 [RoeSnip as a Lightshot alternative](https://roe69.github.io/roesnip/lightshot-alternative/),
-[HDR screenshots on Linux](https://roe69.github.io/roesnip/hdr-screenshot-linux/).
+HDR screenshots on [Windows](https://roe69.github.io/roesnip/hdr-screenshot-windows/),
+[Mac](https://roe69.github.io/roesnip/hdr-screenshot-mac/) and
+[Linux](https://roe69.github.io/roesnip/hdr-screenshot-linux/).
 
 ![RoeSnip capture overlay: region selection with annotation toolbar](docs/screenshot.png)
 
