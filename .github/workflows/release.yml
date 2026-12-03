@@ -20,9 +20,12 @@ name: release
 # volumes and network, no repo code ever runs there; it holds the release-write token), the
 # Windows build on a SEPARATE runner `win-roesnip-build` (label `win-build-roesnip`) on the same
 # Windows VM 104 as the signer, but as the unprivileged local user `roesnip-build` with its own
-# work dir and tool cache and no access to the signing runner's folders. osx-x64 builds on the
-# Intel Mac mini as the hidden non-admin user `roesnip-build` (runner `mac-roesnip-build`, label
-# `macos-build-roesnip`); linux-arm64 and osx-arm64 stay GitHub-hosted (no self-hosted arm64). Every self-hosted job carries the job-level `if`
+# work dir and tool cache and no access to the signing runner's folders. osx-arm64 and osx-x64
+# build on our Apple Silicon Mac mini, in its macOS VM, as the hidden non-admin user `gh-roesnip`
+# (runners `macarm-roesnip-1` and `-2`, label `mac-arm-build-roesnip`, so the two legs run side by
+# side; osx-x64 is cross-built and its JxrEncApp smoke test runs under Rosetta 2). linux-arm64
+# builds in that Mac's Linux VM, in this repo's own container (`linuxarm-roesnip`, label
+# `linux-build-arm`). Both VMs reach the internet only, not our network. Every self-hosted job carries the job-level `if`
 # below (main, workflow_dispatch, actor and triggering actor roe69); the hosted legs carry it too.
 #
 # WINDOWS SIGNING (same model as installer-src, hardened for a public repo): build-windows runs repo
@@ -342,8 +345,8 @@ jobs:
   build-xplat:
     name: Build ${{ matrix.rid }}
     needs: prep
-    # runner is a JSON runs-on value: linux-x64 on our container, osx-x64 on our Intel Mac mini, the
-    # arm64 legs GitHub-hosted (no self-hosted arm64).
+    # runner is a JSON runs-on value: linux-x64 on our container, the other three on our Apple
+    # Silicon Mac mini (macOS VM for both osx legs, Linux VM for linux-arm64).
     runs-on: ${{ fromJSON(matrix.runner) }}
     if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == 'roe69' && github.triggering_actor == 'roe69'
     permissions:
@@ -356,13 +359,13 @@ jobs:
             runner: '["self-hosted","linux-build"]'
             appimage_arch: x86_64
           - rid: linux-arm64
-            runner: '"ubuntu-24.04-arm"'
+            runner: '["self-hosted","linux-build-arm"]'
             appimage_arch: aarch64
           - rid: osx-arm64
-            runner: '"macos-15"'
+            runner: '["self-hosted","mac-arm-build-roesnip"]'
             swift_target: arm64-apple-macos13.0
           - rid: osx-x64
-            runner: '["self-hosted","macos-build-roesnip"]'
+            runner: '["self-hosted","mac-arm-build-roesnip"]'
             swift_target: x86_64-apple-macos13.0
     steps:
       # Job-scoped NuGet caches (the linux-x64 container keeps its home between jobs): wiped now and at the end.
