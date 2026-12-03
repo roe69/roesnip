@@ -1,14 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <!-- Source of roesnip.ico (here and in src/RoeSnip.App/Assets): a desktop with one lit snip region. -->
-  <defs><clipPath id="scr"><rect x="4" y="7" width="56" height="41" rx="6"/></clipPath></defs>
-  <rect x="27.5" y="47" width="9" height="8" fill="#6b7789"/>
-  <rect x="18" y="54" width="28" height="4.5" rx="2.25" fill="#6b7789"/>
-  <rect x="4" y="7" width="56" height="41" rx="6" fill="#17202e"/>
-  <rect x="4" y="41.5" width="56" height="6.5" fill="#263348" clip-path="url(#scr)"/>
-  <rect x="4.75" y="7.75" width="54.5" height="39.5" rx="5.25" fill="none" stroke="#3b4a61" stroke-width="1.5"/>
-  <rect x="20" y="15" width="31" height="20" fill="#2dd4bf" stroke="#eafffb" stroke-width="2"/>
-  <rect x="17.4" y="12.4" width="5.2" height="5.2" rx="1" fill="#ffffff"/>
-  <rect x="48.4" y="12.4" width="5.2" height="5.2" rx="1" fill="#ffffff"/>
-  <rect x="17.4" y="32.4" width="5.2" height="5.2" rx="1" fill="#ffffff"/>
-  <rect x="48.4" y="32.4" width="5.2" height="5.2" rx="1" fill="#ffffff"/>
+  <!-- Source of roesnip.ico (here and in src/RoeSnip.App/Assets): a snip region being dragged out. -->
+  <rect x="3" y="3" width="58" height="58" rx="14" fill="#17202e"/>
+  <rect x="14" y="16" width="29" height="23" fill="#2dd4bf" fill-opacity="0.22" stroke="#2dd4bf" stroke-width="2.6"/>
+  <rect x="11.2" y="13.2" width="5.6" height="5.6" rx="1" fill="#ffffff"/>
+  <path d="M43 28.5v21M32.5 39h21" stroke="#ffffff" stroke-width="3" stroke-linecap="round"/>
 </svg>
