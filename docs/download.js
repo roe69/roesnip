@@ -89,6 +89,10 @@
 		var svg = document.createElementNS(NS, 'svg');
 		svg.setAttribute('class', cls || 'dl-icon');
 		svg.setAttribute('aria-hidden', 'true');
+		// Sized here too: an svg with no size fills its box when the stylesheet is a stale cached copy.
+		var px = /dl-(chevron|tick)/.test(cls || '') ? '12' : '16';
+		svg.setAttribute('width', px);
+		svg.setAttribute('height', px);
 		var use = document.createElementNS(NS, 'use');
 		use.setAttribute('href', ICONS + '#' + id);
 		svg.appendChild(use);
@@ -146,33 +150,23 @@
 		root.appendChild(mac);
 
 		var rows = [];
-		['win', 'mac', 'linux'].forEach(function (os) {
-			var group = el('div', 'dl-group');
-			group.setAttribute('role', 'group');
-			group.setAttribute('aria-label', OS_LABEL[os]);
-			var head = el('div', 'dl-group-head');
-			head.appendChild(icon(os));
-			head.appendChild(document.createTextNode(OS_LABEL[os]));
-			group.appendChild(head);
-			BUILDS.forEach(function (b) {
-				if (b.os !== os) return;
-				var r = el('button', 'dl-option');
-				r.type = 'button';
-				r.setAttribute('role', 'option');
-				r.appendChild(icon('check', 'dl-icon dl-tick'));
-				r.appendChild(el('span', 'dl-option-name', b.name));
-				var tag = el('span', 'dl-this', os === 'mac' ? 'This Mac' : 'This PC');
-				r.appendChild(tag);
-				r.appendChild(el('span', 'dl-ext', b.ext));
-				r.addEventListener('click', function () {
-					value = b.v;
-					render();
-					close(true);
-				});
-				rows.push({ b: b, node: r, tag: tag });
-				group.appendChild(r);
+		BUILDS.forEach(function (b) {
+			var r = el('button', 'dl-option');
+			r.type = 'button';
+			r.setAttribute('role', 'option');
+			r.appendChild(icon(b.os));
+			r.appendChild(el('span', 'dl-option-name', OS_LABEL[b.os] + ' ' + b.name));
+			var tag = el('span', 'dl-this', b.os === 'mac' ? 'This Mac' : 'This PC');
+			r.appendChild(tag);
+			r.appendChild(el('span', 'dl-ext', b.ext));
+			r.appendChild(icon('check', 'dl-icon dl-tick'));
+			r.addEventListener('click', function () {
+				value = b.v;
+				render();
+				close(true);
 			});
-			menu.appendChild(group);
+			rows.push({ b: b, node: r, tag: tag });
+			menu.appendChild(r);
 		});
 
 		function render() {
