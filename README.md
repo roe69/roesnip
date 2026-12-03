@@ -16,6 +16,11 @@ over the part you want, draw on it if you like, then copy, save or upload it.
 You can also record the same area as an MP4 or GIF.
 It runs on **Windows, Linux and macOS**.
 
+Website: **[roe69.github.io/roesnip](https://roe69.github.io/roesnip/)**.
+Guides: [fix washed out HDR screenshots](https://roe69.github.io/roesnip/washed-out-hdr-screenshots/),
+[RoeSnip as a Lightshot alternative](https://roe69.github.io/roesnip/lightshot-alternative/),
+[HDR screenshots on Linux](https://roe69.github.io/roesnip/hdr-screenshot-linux/).
+
 ![RoeSnip capture overlay: region selection with annotation toolbar](docs/screenshot.png)
 
 ## Download
@@ -166,7 +171,9 @@ RoeSnip's screenshots. They are normal (SDR) files, not HDR video.
 
 ### Is RoeSnip a Lightshot alternative?
 It covers the same workflow (hotkey, drag a region, annotate, copy, save,
-upload) and adds correct HDR handling on Windows plus MP4 and GIF recording.
+upload) and adds correct HDR handling plus MP4 and GIF recording. If your
+Lightshot screenshots are washed out or too bright with HDR on, RoeSnip fixes
+that. See [the comparison](https://roe69.github.io/roesnip/lightshot-alternative/).
 
 ### Does it work on Linux and macOS?
 Yes. On Linux, HDR captures work on GNOME 50 or newer when HDR is turned on for
