@@ -14,7 +14,10 @@ on:
 jobs:
   build:
     name: Build scksnap (macOS universal)
-    runs-on: macos-15
+    # Our own Apple Silicon mini (Tart macOS VM, Command Line Tools only - no Xcode). Public repo: only the
+    # owner's pushes/dispatches may reach the self-hosted runner.
+    if: github.actor == 'roe69' && github.triggering_actor == 'roe69'
+    runs-on: [self-hosted, mac-arm-build-roesnip]
     steps:
       - name: Check out
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -22,7 +25,10 @@ jobs:
       - name: Toolchain versions (for the build log)
         run: |
           sw_vers
-          xcodebuild -version
+          # The self-hosted VM has Command Line Tools only (no Xcode), where xcodebuild refuses to run.
+          if xcodebuild -version 2>/dev/null; then :; else
+            echo "xcodebuild unavailable (Command Line Tools only): $(xcode-select -p)"
+          fi
           swiftc --version
 
       - name: Build universal binary
