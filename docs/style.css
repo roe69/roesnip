@@ -69,10 +69,8 @@ code, kbd { font: 15px/1.4 ui-monospace, Consolas, "Liberation Mono", monospace;
 .dl-picker { position: relative; display: flex; }
 .dl-trigger { display: flex; align-items: center; gap: 10px; font: inherit; font-weight: 600; cursor: pointer; }
 .dl-chevron { width: 12px; height: 12px; color: var(--muted); }
-.dl-menu { position: absolute; z-index: 10; top: calc(100% + 6px); left: 0; min-width: 290px; padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35); }
-.dl-group + .dl-group { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line); }
-.dl-group-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px 4px; font-size: 13px; font-weight: 600; color: var(--muted); }
-.dl-option { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 0; border-radius: 6px; background: none; color: var(--text); font: inherit; font-size: 15px; text-align: left; cursor: pointer; }
+.dl-menu { position: absolute; z-index: 10; top: calc(100% + 6px); left: 0; min-width: 320px; padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35); }
+.dl-option { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 0; border-radius: 6px; background: none; color: var(--text); font: inherit; font-size: 15px; text-align: left; cursor: pointer; white-space: nowrap; }
 .dl-option:hover, .dl-option:focus-visible { background: var(--bg); outline: none; }
 .dl-tick { width: 12px; height: 12px; color: var(--accent); visibility: hidden; }
 .dl-option.on .dl-tick { visibility: visible; }
