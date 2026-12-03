@@ -337,9 +337,10 @@ jobs:
   # 2b. Cross-platform (RoeSnip.App, net8.0): one matrix leg per shippable arch;
   #     the steps branch on runner.os. Linux: .AppImage (self-updates) + .tar.gz of
   #     the publish folder. macOS: unsigned .dmg + RoeSnip-osx-<arch>.app.tar.gz
-  #     (the self-update asset). osx-x64 builds natively on our Intel Mac mini (runner
-  #     `mac-roesnip-build`, hidden non-admin user `roesnip-build`, house docs/mac-mini.md);
-  #     osx-arm64 on GitHub's Apple Silicon image. linux-arm64 builds natively on ubuntu-24.04-arm.
+  #     (the self-update asset). Both osx legs build on our Apple Silicon Mac mini (the
+  #     macOS Tart VM, runner label `mac-arm-build-roesnip`; osx-x64 runs under Rosetta),
+  #     house docs/mac-mini-arm-plan.md. linux-arm64 builds on the same mini's Linux VM.
+  #     The Intel Mac mini's runner is retired (unregistered 2026-12-04).
   #     .rpm / .deb packages are deliberately not built.
   # ---------------------------------------------------------------------------
   build-xplat:
