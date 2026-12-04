@@ -25,8 +25,17 @@ name: release
 # (runners `macarm-roesnip-1` and `-2`, label `mac-arm-build-roesnip`, so the two legs run side by
 # side; osx-x64 is cross-built and its JxrEncApp smoke test runs under Rosetta 2). linux-arm64
 # builds in that Mac's Linux VM, in this repo's own container (`linuxarm-roesnip`, label
-# `linux-build-arm`). Both VMs reach the internet only, not our network. Every self-hosted job carries the job-level `if`
-# below (main, workflow_dispatch, actor and triggering actor roe69); the hosted legs carry it too.
+# `linux-build-arm`). Both VMs reach the internet only, not our network, with one exception (below).
+# Every job carries the job-level `if` below (main, workflow_dispatch, actor and triggering actor roe69).
+#
+# HAND-OVER BETWEEN JOBS: no GitHub artifacts (each was an upload and a download over the home
+# uplink). build-windows -> sign-windows: a folder on the Windows VM they share (WIN_DROP), so
+# the build user still has no path to our network. Everything else -> release: the artifact store
+# on our LAN (house docker/artifact-store), the single LAN address and port the build runners and
+# the two Linux containers can reach, through an account that can read and write under /roesnip
+# only (secrets LAN_ARTIFACT_URL / LAN_ARTIFACT_TOKEN). Neither the folder nor the store is
+# trusted: every file's sha256 travels through GitHub as a job output and the receiving job checks
+# the bytes it got before it signs or publishes them.
 #
 # WINDOWS SIGNING (same model as installer-src, hardened for a public repo): build-windows runs repo
 # code and NuGet restore on the unprivileged build runner above, with no OIDC token. Only
@@ -68,6 +77,10 @@ permissions:
 concurrency:
   group: release
   cancel-in-progress: false
+
+env:
+  # On the Windows VM: written by the build runner's user, read by the signing runner.
+  WIN_DROP: C:\runner-sandbox\drop
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -267,15 +280,6 @@ jobs:
         # -r win-x64 (the profile's own RID) selects packages.win-x64.lock.json for the locked restore.
         run: dotnet publish src/RoeSnip/RoeSnip.csproj -c Release -r win-x64 -p:PublishProfile=win-x64 -p:RestoreLockedMode=true -p:Version=${{ needs.prep.outputs.version }}
 
-      - name: Upload RoeSnip.exe
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: win
-          path: src/RoeSnip/bin/Release/net8.0-windows10.0.22621.0/win-x64/publish/RoeSnip.exe
-          if-no-files-found: error
-          # Fastest zip level: the upload shares the CPU with the tests (RoeSnip.exe: 51 s at level 6, 23 s here).
-          compression-level: 1
-
       # RoeSnip.App (the Avalonia cross-platform port) ships its own distinctly-named Windows asset
       # so its self-updater (AppShell/UpdateManager.cs) can never collide with the WPF app's own
       # "RoeSnip.exe" asset above - see that file's doc comment. win-x64.pubxml pins the same
@@ -288,15 +292,6 @@ jobs:
       - name: Rename RoeSnip.App Windows asset
         run: mv src/RoeSnip.App/bin/Release/net8.0-windows10.0.22621.0/win-x64/publish/RoeSnip.exe src/RoeSnip.App/bin/Release/net8.0-windows10.0.22621.0/win-x64/publish/RoeSnipApp-win-x64.exe
 
-      - name: Upload RoeSnip.App Windows asset
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: win-app
-          path: src/RoeSnip.App/bin/Release/net8.0-windows10.0.22621.0/win-x64/publish/RoeSnipApp-win-x64.exe
-          if-no-files-found: error
-          # Fastest zip level: the upload shares the CPU with the tests (RoeSnip.exe: 51 s at level 6, 23 s here).
-          compression-level: 1
-
       # RoeSnip.App for Windows on ARM: cross-published on the x64 runner (pure managed + system
       # D3D/MF DLLs; SharpHook/SkiaSharp/HarfBuzz ship win-arm64 natives). Same single-file shape.
       - name: Publish RoeSnip.App (win-arm64)
@@ -307,15 +302,6 @@ jobs:
         run: |
           $out = 'src/RoeSnip.App/bin/Release/net8.0-windows10.0.22621.0/win-arm64/publish'
           Move-Item "$out/RoeSnip.exe" "$out/RoeSnipApp-win-arm64.exe"
-
-      - name: Upload RoeSnip.App win-arm64 asset
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: win-app-arm64
-          path: src/RoeSnip.App/bin/Release/net8.0-windows10.0.22621.0/win-arm64/publish/RoeSnipApp-win-arm64.exe
-          if-no-files-found: error
-          # Fastest zip level: the upload shares the CPU with the tests (RoeSnip.exe: 51 s at level 6, 23 s here).
-          compression-level: 1
 
       # No exit file after 20 minutes, or any exit code but 0, fails the job.
       - name: Test result
@@ -337,8 +323,11 @@ jobs:
           $d = git status --porcelain --untracked-files=all -- ':(glob)**/packages*.lock.json'
           if ($d) { $d; throw 'a restore created or changed a NuGet lock file' }
 
-      # sign-windows compares what it downloads with these (job outputs travel outside the artifacts).
-      - name: Record sha256 of the three exes
+      # The exes do not travel through GitHub: sign-windows runs on this same VM and reads them from
+      # the drop folder (house setup-runner-sandboxed.ps1; this user may write there, and needs no
+      # network path for it). It checks each copy against the sha256 recorded here, which travels as
+      # a job output. Runs are serialised (concurrency above), so older drops are removed first.
+      - name: Record sha256 of the three exes and hand them to the signer
         id: hash
         shell: pwsh
         run: |
@@ -349,8 +338,12 @@ jobs:
             sha_app_x64   = "$b/win-x64/publish/RoeSnipApp-win-x64.exe"
             sha_app_arm64 = "$b/win-arm64/publish/RoeSnipApp-win-arm64.exe"
           }
+          Get-ChildItem -Force $env:WIN_DROP | Remove-Item -Recurse -Force
+          $drop = Join-Path $env:WIN_DROP $env:GITHUB_RUN_ID
+          New-Item -ItemType Directory $drop | Out-Null
           foreach ($k in $map.Keys) {
             $h = (Get-FileHash $map[$k] -Algorithm SHA256).Hash.ToLowerInvariant()
+            Copy-Item $map[$k] $drop
             "$k=$h" | Add-Content $env:GITHUB_OUTPUT
             "$h  $($map[$k])"
           }
@@ -380,6 +373,12 @@ jobs:
     if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == 'roe69' && github.triggering_actor == 'roe69'
     permissions:
       contents: read
+    # "<sha256>:<file name>," per file; each matrix leg sets only its own.
+    outputs:
+      files_linux_x64: ${{ steps.lan.outputs.files_linux_x64 }}
+      files_linux_arm64: ${{ steps.lan.outputs.files_linux_arm64 }}
+      files_osx_arm64: ${{ steps.lan.outputs.files_osx_arm64 }}
+      files_osx_x64: ${{ steps.lan.outputs.files_osx_x64 }}
     strategy:
       fail-fast: false
       matrix:
@@ -638,14 +637,31 @@ jobs:
           tar -czf "dist/RoeSnip-${{ matrix.rid }}.app.tar.gz" "$APP"
           tar -tzf "dist/RoeSnip-${{ matrix.rid }}.app.tar.gz" | grep -qx "RoeSnip.app/Contents/MacOS/RoeSnip"
 
-      - name: Upload ${{ matrix.rid }} artifacts
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: xplat-${{ matrix.rid }}
-          path: dist/*
-          if-no-files-found: error
-          # Every file here is compressed already.
-          compression-level: 0
+      # No GitHub artifact: the files go to the artifact store on our LAN (house
+      # docker/artifact-store), the one address there these runners can reach, with an account
+      # that can write under /roesnip only. The store is transport and is not trusted: the sha256
+      # of every file travels as a job output and the release job checks what it fetches.
+      - name: Hand the ${{ matrix.rid }} files to the release job
+        id: lan
+        shell: bash
+        env:
+          LAN_ARTIFACT_URL: ${{ secrets.LAN_ARTIFACT_URL }}
+          LAN_ARTIFACT_TOKEN: ${{ secrets.LAN_ARTIFACT_TOKEN }}
+          RID: ${{ matrix.rid }}
+        run: |
+          set -euo pipefail
+          sha() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+          base="${LAN_ARTIFACT_URL%/}/$GITHUB_RUN_ID/xplat-$RID"
+          list=""
+          for f in dist/*; do
+            [ -f "$f" ] && [ ! -L "$f" ] || { echo "::error::$f is not a regular file"; exit 1; }
+            n="$(basename "$f")"
+            curl --fail --silent --show-error --connect-timeout 10 --retry 3 -u "roesnip:$LAN_ARTIFACT_TOKEN" -T "$f" "$base/$n"
+            list="$list$(sha "$f"):$n,"
+            echo "handed over $n"
+          done
+          [ -n "$list" ] || { echo "::error::nothing in dist/"; exit 1; }
+          echo "files_${RID//-/_}=$list" >> "$GITHUB_OUTPUT"
 
       - name: Remove the per-run NuGet caches
         if: always()
@@ -678,12 +694,6 @@ jobs:
       signed_app_x64: ${{ steps.signed.outputs.signed_app_x64 }}
       signed_app_arm64: ${{ steps.signed.outputs.signed_app_arm64 }}
     steps:
-      - name: Download unsigned Windows exes
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: win*
-          path: winin
-
       # Java x64 (kmsp11 is amd64 only), jsign, kmsp11 and the certificate chain: all sha256
       # pinned, all into a directory deleted first. The chain comes from the dispatch commit
       # over HTTPS (public repo, no token) and is hash-checked, so nothing here needs a checkout.
@@ -744,10 +754,12 @@ jobs:
           New-Item -ItemType Directory -Force signed | Out-Null
           foreach ($n in $expect.Keys) {
             if ($expect[$n] -notmatch '^[0-9a-f]{64}$') { throw "no build sha256 for $n" }
-            $found = @(Get-ChildItem winin -Recurse -File -Filter $n)
-            if ($found.Count -ne 1) { throw "expected exactly one $n, found $($found.Count)" }
+            # The build job's drop folder on this VM: that user can write there, so only a plain file
+            # of exactly this name is taken, and nothing in the folder is deleted from here.
+            $src = Get-Item -LiteralPath (Join-Path (Join-Path $env:WIN_DROP $env:GITHUB_RUN_ID) $n)
+            if ($src.PSIsContainer -or $src.LinkType -or ($src.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "$n in the drop folder is not a plain file" }
             $dest = Join-Path (Resolve-Path signed) $n
-            Copy-Item $found[0].FullName $dest
+            Copy-Item -LiteralPath $src.FullName $dest
             if ((Get-FileHash $dest -Algorithm SHA256).Hash -ne $expect[$n]) { throw "sha256 differs from the build job for $n" }
             & $env:JAVA_EXE "-Djava.io.tmpdir=$(Join-Path $dir 'tmp')" -jar (Join-Path $dir 'jsign.jar') --replace --storetype PKCS11 --keystore (Join-Path $dir 'pkcs11.cfg') `
               --storepass none --alias RoeLite-27 --certfile (Join-Path $dir 'chain.pem') --alg SHA-256 `
@@ -782,14 +794,21 @@ jobs:
             "$h  $($map[$k])"
           }
 
-      - name: Upload signed Windows exes
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: signed-win
-          path: signed/*
-          if-no-files-found: error
-          # Fastest zip level, as in build-windows.
-          compression-level: 1
+      # To the release job over the LAN store (see build-xplat): it checks the bytes it fetches
+      # against the sha256 outputs above.
+      - name: Hand the signed exes to the release job
+        env:
+          LAN_ARTIFACT_URL: ${{ secrets.LAN_ARTIFACT_URL }}
+          LAN_ARTIFACT_TOKEN: ${{ secrets.LAN_ARTIFACT_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $auth = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("roesnip:$($env:LAN_ARTIFACT_TOKEN)"))
+          $base = "$($env:LAN_ARTIFACT_URL.TrimEnd('/'))/$($env:GITHUB_RUN_ID)/signed-win"
+          foreach ($f in Get-ChildItem signed -File) {
+            Invoke-WebRequest -Method Put -Uri "$base/$($f.Name)" -InFile $f.FullName -Headers @{ Authorization = $auth } | Out-Null
+            "handed over $($f.Name)"
+          }
 
       # The persistent runner keeps nothing: credentials file, tool dir and workspace are removed
       # even when an earlier step failed.
@@ -820,11 +839,44 @@ jobs:
       - name: Start from an empty workspace
         run: rm -rf dist dist-win
 
-      - name: Download cross-platform artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: xplat-*
-          path: dist
+      # Everything arrives over the LAN store. All files are fetched side by side, then each
+      # cross-platform file is checked against the sha256 its build leg published as a job output
+      # (the signed exes are checked two steps down).
+      - name: Fetch the files handed over on the LAN
+        env:
+          LAN_ARTIFACT_URL: ${{ secrets.LAN_ARTIFACT_URL }}
+          LAN_ARTIFACT_TOKEN: ${{ secrets.LAN_ARTIFACT_TOKEN }}
+          FILES_linux_x64: ${{ needs.build-xplat.outputs.files_linux_x64 }}
+          FILES_linux_arm64: ${{ needs.build-xplat.outputs.files_linux_arm64 }}
+          FILES_osx_arm64: ${{ needs.build-xplat.outputs.files_osx_arm64 }}
+          FILES_osx_x64: ${{ needs.build-xplat.outputs.files_osx_x64 }}
+        run: |
+          set -euo pipefail
+          base="${LAN_ARTIFACT_URL%/}/$GITHUB_RUN_ID"
+          pids=()
+          get() {
+            mkdir -p "$(dirname "$2")"
+            curl --fail --silent --show-error --connect-timeout 10 --retry 3 -u "roesnip:$LAN_ARTIFACT_TOKEN" -o "$2" "$base/$1" &
+            pids+=("$!")
+          }
+          : > xplat.sha256
+          for rid in linux_x64 linux_arm64 osx_arm64 osx_x64; do
+            var="FILES_$rid"
+            list="${!var}"
+            [ -n "$list" ] || { echo "::error::no file list from the ${rid//_/-} build"; exit 1; }
+            IFS=, read -ra items <<< "$list"
+            for item in "${items[@]}"; do
+              h="${item%%:*}"; n="${item#*:}"
+              printf '%s' "$h" | grep -Eq '^[0-9a-f]{64}$' || { echo "::error::bad sha256 in the $rid list"; exit 1; }
+              printf '%s' "$n" | grep -Eq '^RoeSnip-[A-Za-z0-9._-]+$' || { echo "::error::bad file name in the $rid list"; exit 1; }
+              get "xplat-${rid//_/-}/$n" "dist/xplat-${rid//_/-}/$n"
+              echo "$h  dist/xplat-${rid//_/-}/$n" >> xplat.sha256
+            done
+          done
+          for n in RoeSnip.exe RoeSnipApp-win-x64.exe RoeSnipApp-win-arm64.exe; do get "signed-win/$n" "dist-win/$n"; done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          sha256sum -c xplat.sha256
+          rm -f xplat.sha256
 
       - name: No Windows binaries from the cross-platform builds
         # Only the signed-win artifact may carry exes; anything else would ship unsigned.
@@ -833,13 +885,7 @@ jobs:
             echo "::error::cross-platform artifacts contain Windows binaries"; exit 1
           fi
 
-      - name: Download signed Windows exes
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: signed-win
-          path: dist-win
-
-      # The artifact store sits between the signer and here: the bytes must be the ones sign-windows hashed.
+      # The LAN store sits between the signer and here: the bytes must be the ones sign-windows hashed.
       - name: Signed exes match the sign job's sha256
         env:
           SIGNED_WIN: ${{ needs.sign-windows.outputs.signed_win }}
@@ -923,6 +969,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prep.outputs.tag }}
         run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+
+      # Only after a publish: a failed run keeps its files so the failed jobs can be run again
+      # (the store drops anything older than a day by itself).
+      - name: Delete this run's files from the LAN store
+        env:
+          LAN_ARTIFACT_URL: ${{ secrets.LAN_ARTIFACT_URL }}
+          LAN_ARTIFACT_TOKEN: ${{ secrets.LAN_ARTIFACT_TOKEN }}
+        run: curl --silent --connect-timeout 5 -u "roesnip:$LAN_ARTIFACT_TOKEN" -X DELETE "${LAN_ARTIFACT_URL%/}/$GITHUB_RUN_ID" > /dev/null || true
 
   # ---------------------------------------------------------------------------
   # 4. Strip the assets of every published release below the newest 3 (notes and tags stay).
