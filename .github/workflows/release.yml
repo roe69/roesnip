@@ -247,8 +247,18 @@ jobs:
       - name: Build solution (Release)
         run: dotnet build RoeSnip.sln -c Release -p:RestoreLockedMode=true
 
-      - name: Test
-        run: dotnet test RoeSnip.sln -c Release --no-build
+      # The tests take longer than the three publishes and their uploads together, so they run beside
+      # them and "Test result" below fails the job (and with it the release) on any failure. The
+      # test hosts load only their own bin folders, which no publish writes to.
+      - name: Start the tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $log = Join-Path $env:RUNNER_TEMP "test-$($env:GITHUB_RUN_ID)-$($env:GITHUB_RUN_ATTEMPT).log"
+          Remove-Item -Force -ErrorAction SilentlyContinue $log, "$log.exit"
+          "TEST_LOG=$log" | Add-Content $env:GITHUB_ENV
+          $cmd = "dotnet test RoeSnip.sln -c Release --no-build *> '$log'; `$LASTEXITCODE | Set-Content -Encoding ascii '$log.exit'"
+          Start-Process pwsh -ArgumentList '-NoProfile', '-NonInteractive', '-Command', $cmd -WindowStyle Hidden
 
       # win-x64.pubxml pins RuntimeIdentifier/SelfContained/PublishSingleFile (ReadyToRun and
       # single-file compression are deliberately OFF - see the pubxml's comments before changing).
@@ -300,6 +310,18 @@ jobs:
           name: win-app-arm64
           path: src/RoeSnip.App/bin/Release/net8.0-windows10.0.22621.0/win-arm64/publish/RoeSnipApp-win-arm64.exe
           if-no-files-found: error
+
+      # No exit file after 20 minutes, or any exit code but 0, fails the job.
+      - name: Test result
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $deadline = (Get-Date).AddMinutes(20)
+          while (-not (Test-Path "$env:TEST_LOG.exit") -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
+          if (Test-Path $env:TEST_LOG) { Get-Content $env:TEST_LOG }
+          if (-not (Test-Path "$env:TEST_LOG.exit")) { throw 'the tests did not finish in 20 minutes' }
+          $code = (Get-Content -Raw "$env:TEST_LOG.exit").Trim()
+          if ($code -ne '0') { throw "dotnet test exited with $code" }
 
       # A missing packages*.lock.json is NOT an error in locked mode: restore writes a fresh one and
       # carries on. So fail if any restore above created or changed one.
@@ -832,9 +854,11 @@ jobs:
             [ -f "dist-win/$1" ] || { echo "::error::missing signed $1"; exit 1; }
             gzip -9 -n -c "dist-win/$1" > "dist-win/$2"
           }
-          gz RoeSnip.exe RoeSnip.exe.gz
-          gz RoeSnipApp-win-x64.exe RoeSnipApp-win-x64.exe.gz
-          gz RoeSnipApp-win-arm64.exe RoeSnipApp-win-arm64.exe.gz
+          # The three run side by side; each wait passes on that gzip's exit status.
+          gz RoeSnip.exe RoeSnip.exe.gz & a=$!
+          gz RoeSnipApp-win-x64.exe RoeSnipApp-win-x64.exe.gz & b=$!
+          gz RoeSnipApp-win-arm64.exe RoeSnipApp-win-arm64.exe.gz & c=$!
+          wait "$a"; wait "$b"; wait "$c"
           find dist dist-win -type f -printf '%p  (%s bytes)\n'
 
       # Exactly the 14 asset names the updaters and README links resolve, as plain files; anything else
