@@ -273,6 +273,8 @@ jobs:
           name: win
           path: src/RoeSnip/bin/Release/net8.0-windows10.0.22621.0/win-x64/publish/RoeSnip.exe
           if-no-files-found: error
+          # Fastest zip level: the upload shares the CPU with the tests (RoeSnip.exe: 51 s at level 6, 23 s here).
+          compression-level: 1
 
       # RoeSnip.App (the Avalonia cross-platform port) ships its own distinctly-named Windows asset
       # so its self-updater (AppShell/UpdateManager.cs) can never collide with the WPF app's own
@@ -292,6 +294,8 @@ jobs:
           name: win-app
           path: src/RoeSnip.App/bin/Release/net8.0-windows10.0.22621.0/win-x64/publish/RoeSnipApp-win-x64.exe
           if-no-files-found: error
+          # Fastest zip level: the upload shares the CPU with the tests (RoeSnip.exe: 51 s at level 6, 23 s here).
+          compression-level: 1
 
       # RoeSnip.App for Windows on ARM: cross-published on the x64 runner (pure managed + system
       # D3D/MF DLLs; SharpHook/SkiaSharp/HarfBuzz ship win-arm64 natives). Same single-file shape.
@@ -310,6 +314,8 @@ jobs:
           name: win-app-arm64
           path: src/RoeSnip.App/bin/Release/net8.0-windows10.0.22621.0/win-arm64/publish/RoeSnipApp-win-arm64.exe
           if-no-files-found: error
+          # Fastest zip level: the upload shares the CPU with the tests (RoeSnip.exe: 51 s at level 6, 23 s here).
+          compression-level: 1
 
       # No exit file after 20 minutes, or any exit code but 0, fails the job.
       - name: Test result
@@ -638,6 +644,8 @@ jobs:
           name: xplat-${{ matrix.rid }}
           path: dist/*
           if-no-files-found: error
+          # Every file here is compressed already.
+          compression-level: 0
 
       - name: Remove the per-run NuGet caches
         if: always()
@@ -780,6 +788,8 @@ jobs:
           name: signed-win
           path: signed/*
           if-no-files-found: error
+          # Fastest zip level, as in build-windows.
+          compression-level: 1
 
       # The persistent runner keeps nothing: credentials file, tool dir and workspace are removed
       # even when an earlier step failed.
