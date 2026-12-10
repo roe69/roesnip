@@ -781,7 +781,7 @@ public sealed class TrayApp : ITrayNotifier
         // post-wake hotkey used to pay the whole staleness discovery (frame-wait timeouts,
         // re-provisions, ghost-display enumeration) on the hot path. Handler stays tiny:
         // SystemEvents delivers on its own broadcast thread. Windows only - no other platform has
-        // a power-event seam here (see docs/parity.md); the net8.0 TFM compiles without the
+        // a power-event seam here (see docs/parity.md); the net10.0 TFM compiles without the
         // Microsoft.Win32.SystemEvents package entirely.
         _powerModeChangedHandler = (_, e) =>
         {

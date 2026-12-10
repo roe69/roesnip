@@ -8,7 +8,7 @@ namespace RoeSnip.Core.Sharing;
 ///
 /// Built directly against Core's own SdrImage/PngWriter (SkiaSharp-backed, portable) rather than the
 /// WPF app's original System.Drawing/GDI+ implementation - System.Drawing has been Windows-only since
-/// .NET 7, which RoeSnip.Core's net8.0 (no-RID) TFM cannot depend on. The gradient is computed
+/// .NET 7, which RoeSnip.Core's net10.0 (no-RID) TFM cannot depend on. The gradient is computed
 /// per-pixel instead of drawn via a GDI+ LinearGradientBrush; the two are not bit-identical, but
 /// nothing depends on that - only "a valid small PNG the provider accepts" matters here.</summary>
 public static class ShareTestImage

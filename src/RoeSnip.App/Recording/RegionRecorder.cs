@@ -14,7 +14,7 @@ namespace RoeSnip.App.Recording;
 /// the portable polling fallback (RoeSnip.Core.Recording.PolledRegionCaptureSource). Keeping the
 /// selection behind a Core registry (the same pattern RoeSnip.Core.Capture.CaptureBackendRegistry
 /// already established) is what lets this file live in RoeSnip.App/Recording with no
-/// <c>#if WINDOWS</c> of its own, even though RoeSnip.App multi-targets a plain net8.0 TFM that
+/// <c>#if WINDOWS</c> of its own, even though RoeSnip.App multi-targets a plain net10.0 TFM that
 /// cannot reference RoeSnip.Platform.Windows at all.</summary>
 internal sealed class RegionRecorder : IDisposable
 {

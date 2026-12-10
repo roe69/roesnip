@@ -40,7 +40,7 @@ public sealed class SelfExtractCleanupTests : IDisposable
     {
         // A plain dev/portable run: AppContext.BaseDirectory is the project's own bin/publish
         // output, nowhere near %TEMP%\.net - must not touch or even look inside _assemblyParent.
-        string devBinDir = Path.Combine(_tempDir, "bin", "Release", "net8.0");
+        string devBinDir = Path.Combine(_tempDir, "bin", "Release", "net10.0");
         Directory.CreateDirectory(devBinDir);
         string sibling = CreateExtractionDir("sibling-hash-1");
 

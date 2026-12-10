@@ -8,7 +8,7 @@
 [![Linux](https://img.shields.io/badge/Linux-AppImage-FCC624?logo=linux&logoColor=black)](https://github.com/roe69/roesnip/releases/latest/download/RoeSnip-linux-x64.AppImage)
 [![macOS](https://img.shields.io/badge/macOS-dmg-6E6E73?logo=apple&logoColor=white)](https://github.com/roe69/roesnip/releases/latest/download/RoeSnip-osx-arm64.dmg)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![.NET 8](https://img.shields.io/badge/.NET-8.0-512BD4?logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
+[![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
 
 RoeSnip is a free, open source snipping tool and screen recorder that takes
 **HDR-correct screenshots**. Press PrintScreen, the screen dims instantly, drag
