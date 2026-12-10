@@ -8,13 +8,20 @@
 [![Linux](https://img.shields.io/badge/Linux-AppImage-FCC624?logo=linux&logoColor=black)](https://github.com/roe69/roesnip/releases/latest/download/RoeSnip-linux-x64.AppImage)
 [![macOS](https://img.shields.io/badge/macOS-dmg-6E6E73?logo=apple&logoColor=white)](https://github.com/roe69/roesnip/releases/latest/download/RoeSnip-osx-arm64.dmg)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![.NET 8](https://img.shields.io/badge/.NET-8.0-512BD4?logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
+[![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
 
 RoeSnip is a free, open source snipping tool and screen recorder that takes
 **HDR-correct screenshots**. Press PrintScreen, the screen dims instantly, drag
 over the part you want, draw on it if you like, then copy, save or upload it.
 You can also record the same area as an MP4 or GIF.
 It runs on **Windows, Linux and macOS**.
+
+Website: **[roe69.github.io/roesnip](https://roe69.github.io/roesnip/)**.
+Guides: [fix washed out HDR screenshots](https://roe69.github.io/roesnip/washed-out-hdr-screenshots/),
+[RoeSnip as a Lightshot alternative](https://roe69.github.io/roesnip/lightshot-alternative/),
+HDR screenshots on [Windows](https://roe69.github.io/roesnip/hdr-screenshot-windows/),
+[Mac](https://roe69.github.io/roesnip/hdr-screenshot-mac/) and
+[Linux](https://roe69.github.io/roesnip/hdr-screenshot-linux/).
 
 ![RoeSnip capture overlay: region selection with annotation toolbar](docs/screenshot.png)
 
@@ -166,7 +173,9 @@ RoeSnip's screenshots. They are normal (SDR) files, not HDR video.
 
 ### Is RoeSnip a Lightshot alternative?
 It covers the same workflow (hotkey, drag a region, annotate, copy, save,
-upload) and adds correct HDR handling on Windows plus MP4 and GIF recording.
+upload) and adds correct HDR handling plus MP4 and GIF recording. If your
+Lightshot screenshots are washed out or too bright with HDR on, RoeSnip fixes
+that. See [the comparison](https://roe69.github.io/roesnip/lightshot-alternative/).
 
 ### Does it work on Linux and macOS?
 Yes. On Linux, HDR captures work on GNOME 50 or newer when HDR is turned on for

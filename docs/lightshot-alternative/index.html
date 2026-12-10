@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lightshot alternative for HDR monitors: free and open source | RoeSnip</title>
+<meta name="description" content="Lightshot screenshots washed out or too bright with HDR on? RoeSnip is a free, open source Lightshot alternative with the same PrintScreen and drag workflow, correct HDR colours, and MP4 and GIF recording.">
+<link rel="canonical" href="https://roe69.github.io/roesnip/lightshot-alternative/">
+<link rel="icon" type="image/svg+xml" href="../icon.svg?v=3">
+<link rel="stylesheet" href="../style.css?v=3">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="RoeSnip">
+<meta property="og:title" content="Lightshot alternative for HDR monitors: free and open source">
+<meta property="og:description" content="The same PrintScreen and drag workflow as Lightshot, with correct colours on HDR screens, plus MP4 and GIF recording.">
+<meta property="og:url" content="https://roe69.github.io/roesnip/lightshot-alternative/">
+<meta property="og:image" content="https://roe69.github.io/roesnip/screenshot.png">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "Why are my Lightshot screenshots washed out or too bright with HDR on?",
+      "acceptedAnswer": { "@type": "Answer", "text": "With HDR on, Windows draws the desktop at HDR brightness levels. Lightshot copies the screen as an ordinary picture without converting those levels, so the screenshot looks gray, faded or too bright. A tool that tone-maps the HDR frame, such as RoeSnip, gives the colours you saw on screen." }
+    },
+    {
+      "@type": "Question",
+      "name": "Is there a Lightshot alternative that works with HDR?",
+      "acceptedAnswer": { "@type": "Answer", "text": "RoeSnip is a free, open source screenshot tool with the same workflow as Lightshot: press PrintScreen, drag a region, annotate, then copy, save or upload. It tone-maps HDR so screenshots are not washed out, and also records MP4 and GIF." }
+    },
+    {
+      "@type": "Question",
+      "name": "Is there a Lightshot alternative for Linux?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Yes. RoeSnip runs on Linux as an AppImage, on both X11 and Wayland, with the same PrintScreen, drag and annotate workflow." }
+    }
+  ]
+}
+</script>
+</head>
+<body>
+<header class="site">
+	<div class="wrap">
+		<a class="brand" href="../"><img src="../icon.svg?v=3" alt="" width="30" height="30">RoeSnip</a>
+		<nav>
+			<a href="../washed-out-hdr-screenshots/">Washed out HDR fix</a>
+			<a href="./" aria-current="page">Lightshot alternative</a>
+			<a href="https://github.com/roe69/roesnip">GitHub</a>
+		</nav>
+	</div>
+</header>
+
+<main class="wrap">
+	<h1>A Lightshot alternative that gets HDR right</h1>
+	<p class="lead">If you like how Lightshot works but your screenshots come out washed out or too
+	bright since you turned HDR on, RoeSnip is the same idea with correct HDR colours. Free and open
+	source, for Windows, Linux and macOS.</p>
+
+	<div class="downloads" data-download>
+		<a class="btn primary" href="https://github.com/roe69/roesnip/releases/latest/download/RoeSnip.exe">Download for Windows<small>Windows 10 and 11, one .exe</small></a>
+		<a class="btn" href="https://github.com/roe69/roesnip/releases/latest/download/RoeSnip-osx-arm64.dmg">Download for Mac<small>Apple silicon .dmg</small></a>
+		<a class="btn" href="https://github.com/roe69/roesnip/releases/latest/download/RoeSnip-linux-x64.AppImage">Download for Linux<small>x64 AppImage</small></a>
+	</div>
+	<p class="note"><a href="https://github.com/roe69/roesnip#download">All downloads</a> (Intel Mac, Windows on ARM, Linux on ARM).</p>
+
+	<img class="shot" src="../screenshot.png" width="1280" height="720" alt="RoeSnip region screenshot with the annotation toolbar under the selection, the same layout Lightshot users know">
+
+	<h2>The workflow you already know</h2>
+	<ol>
+		<li>Press <kbd>PrintScreen</kbd>. The screen dims and freezes.</li>
+		<li>Drag over the area you want.</li>
+		<li>A toolbar appears next to the selection: draw arrows, boxes, lines, text, a highlighter
+		or pixelate something private.</li>
+		<li><kbd>Ctrl</kbd>+<kbd>C</kbd> copies it, <kbd>Ctrl</kbd>+<kbd>S</kbd> saves it,
+		<kbd>Ctrl</kbd>+<kbd>U</kbd> uploads it and gives you a link.</li>
+	</ol>
+
+	<h2>Why Lightshot screenshots look wrong with HDR on</h2>
+	<p>With HDR on, Windows draws the desktop with a much wider brightness range than a normal
+	picture file holds. Lightshot copies the screen as an ordinary picture without converting those
+	levels, so the screenshot looks gray and faded, or too bright with white areas blown out. It
+	looked fine on your monitor, and wrong as soon as you paste it.</p>
+	<p>RoeSnip captures the real HDR frame and converts it properly, so the file matches what you
+	saw. More detail: <a href="../washed-out-hdr-screenshots/">how to fix washed out HDR
+	screenshots</a>.</p>
+
+	<h2>RoeSnip and Lightshot side by side</h2>
+	<div class="scroll">
+	<table>
+		<tr><th></th><th>RoeSnip</th><th>Lightshot</th></tr>
+		<tr><td>PrintScreen, drag a region, annotate</td><td>Yes</td><td>Yes</td></tr>
+		<tr><td>Correct colours with HDR on</td><td>Yes</td><td>No</td></tr>
+		<tr><td>Record the area as MP4 or GIF</td><td>Yes</td><td>No</td></tr>
+		<tr><td>Pixelate private details</td><td>Yes</td><td>No</td></tr>
+		<tr><td>Upload and get a link</td><td>Yes, to the share provider you choose</td><td>Yes, to prnt.sc</td></tr>
+		<tr><td>Systems</td><td>Windows, Linux, macOS</td><td>Windows, macOS</td></tr>
+		<tr><td>Price</td><td>Free</td><td>Free</td></tr>
+		<tr><td>Open source</td><td>Yes (MIT)</td><td>No</td></tr>
+	</table>
+	</div>
+
+	<h2>Switching from Lightshot</h2>
+	<ol>
+		<li>Download RoeSnip and open it. It starts as an icon in the system tray.</li>
+		<li>Close Lightshot (right-click its tray icon, Exit) so both do not fight over
+		<kbd>PrintScreen</kbd>, and turn off its start with Windows.</li>
+		<li>Right-click the RoeSnip tray icon and pick Install RoeSnip. It then starts at login and
+		updates itself.</li>
+	</ol>
+
+	<h2>Questions</h2>
+	<h3>Is there a Lightshot alternative for Linux?</h3>
+	<p>Yes. RoeSnip runs on Linux as an AppImage, on X11 and Wayland. See
+	<a href="../hdr-screenshot-linux/">RoeSnip on Linux</a>.</p>
+	<h3>Are my screenshots uploaded anywhere?</h3>
+	<p>Only when you press upload, and only to the share provider you set up in Settings. Copy and
+	save stay on your computer.</p>
+	<h3>Does it cost anything?</h3>
+	<p>No. RoeSnip is free and open source under the MIT license.</p>
+</main>
+
+<footer class="site">
+	<div class="wrap">RoeSnip is free and open source (MIT). Lightshot is a product of its own
+	makers and is not connected to RoeSnip.
+	<a href="https://github.com/roe69/roesnip">Source on GitHub</a> |
+	<a href="https://github.com/roe69/roesnip/releases/latest">Latest release</a> |
+	<a href="https://github.com/roe69/roesnip/issues/new">Report a problem</a></div>
+</footer>
+<script src="../download.js?v=3" defer></script>
+</body>
+</html>

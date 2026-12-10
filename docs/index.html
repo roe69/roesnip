@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RoeSnip: free HDR screenshot tool for Windows, Linux and macOS</title>
+<meta name="description" content="RoeSnip is a free, open source HDR screenshot tool and screen recorder. Screenshots on an HDR monitor come out with correct colours instead of washed out. Region capture, annotations, MP4 and GIF recording.">
+<link rel="canonical" href="https://roe69.github.io/roesnip/">
+<link rel="icon" type="image/svg+xml" href="icon.svg?v=3">
+<link rel="stylesheet" href="style.css?v=3">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="RoeSnip">
+<meta property="og:title" content="RoeSnip: free HDR screenshot tool for Windows, Linux and macOS">
+<meta property="og:description" content="Screenshots on an HDR monitor with correct colours instead of washed out. Region capture, annotations, MP4 and GIF recording. Free and open source.">
+<meta property="og:url" content="https://roe69.github.io/roesnip/">
+<meta property="og:image" content="https://roe69.github.io/roesnip/screenshot.png">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "RoeSnip",
+  "description": "Free, open source HDR screenshot tool and screen recorder. Tone-maps HDR so screenshots are not washed out. Region capture, annotations, MP4 and GIF recording.",
+  "applicationCategory": "MultimediaApplication",
+  "applicationSubCategory": "Screenshot tool",
+  "operatingSystem": "Windows 10, Windows 11, Linux, macOS",
+  "url": "https://roe69.github.io/roesnip/",
+  "downloadUrl": "https://github.com/roe69/roesnip/releases/latest",
+  "image": "https://roe69.github.io/roesnip/screenshot.png",
+  "license": "https://opensource.org/licenses/MIT",
+  "isAccessibleForFree": true,
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+  "sameAs": "https://github.com/roe69/roesnip"
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "Why are my screenshots washed out on an HDR monitor?",
+      "acceptedAnswer": { "@type": "Answer", "text": "With HDR on, the desktop is drawn at HDR brightness levels. A screenshot tool that treats it as an ordinary 8-bit picture maps those levels wrongly, so the picture looks gray, faded or blown out. RoeSnip reads the full HDR frame and tone-maps it, so the file looks like what you saw on screen." }
+    },
+    {
+      "@type": "Question",
+      "name": "How do I take a screenshot in HDR on Windows 11?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Install RoeSnip, press PrintScreen, drag over the area you want, then copy or save it. To also keep the untouched HDR original, turn on Save HDR copy in Settings. It writes a .jxr file next to the PNG." }
+    },
+    {
+      "@type": "Question",
+      "name": "Is RoeSnip free?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Yes. RoeSnip is free and open source under the MIT license, with no account and no ads." }
+    },
+    {
+      "@type": "Question",
+      "name": "Can RoeSnip record the screen?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Yes. Select an area and record it as an MP4 or a GIF. Recordings are made from the tone-mapped frames, so the colours match the screenshots." }
+    }
+  ]
+}
+</script>
+</head>
+<body>
+<header class="site">
+	<div class="wrap">
+		<a class="brand" href="./"><img src="icon.svg?v=3" alt="" width="30" height="30">RoeSnip</a>
+		<nav>
+			<a href="washed-out-hdr-screenshots/">Washed out HDR fix</a>
+			<a href="lightshot-alternative/">Lightshot alternative</a>
+			<a href="https://github.com/roe69/roesnip">GitHub</a>
+		</nav>
+	</div>
+</header>
+
+<main class="wrap">
+	<h1>HDR screenshot tool for Windows, Linux and macOS</h1>
+	<p class="lead">RoeSnip takes screenshots that look right on an HDR monitor. No washed out,
+	gray or blown out pictures. Press PrintScreen, drag over the area, draw on it, then copy, save
+	or upload. Free and open source.</p>
+
+	<div class="downloads" data-download>
+		<a class="btn primary" href="https://github.com/roe69/roesnip/releases/latest/download/RoeSnip.exe">Download for Windows<small>Windows 10 and 11, one .exe</small></a>
+		<a class="btn" href="https://github.com/roe69/roesnip/releases/latest/download/RoeSnip-osx-arm64.dmg">Download for Mac<small>Apple silicon .dmg</small></a>
+		<a class="btn" href="https://github.com/roe69/roesnip/releases/latest/download/RoeSnip-linux-x64.AppImage">Download for Linux<small>x64 AppImage</small></a>
+	</div>
+	<p class="note">Intel Mac, Windows on ARM or Linux on ARM?
+	<a href="https://github.com/roe69/roesnip#download">See all downloads</a>. Nothing else to install.</p>
+
+	<img class="shot" src="screenshot.png" width="1280" height="720" alt="RoeSnip screenshot tool: the screen dimmed around a selected region, with its size label and the toolbar for drawing, copying, saving, recording and uploading">
+
+	<h2>Why HDR screenshots look washed out</h2>
+	<p>When HDR is on, your desktop is drawn with brightness levels far beyond what a normal
+	picture file can hold. Many screenshot tools grab that picture as if it were an ordinary one, so
+	the result looks gray, faded or far too bright once you paste it somewhere.</p>
+	<p>RoeSnip captures the real HDR frame and converts it carefully. Normal content comes out
+	exactly like a screenshot from a regular monitor, and only truly bright HDR highlights are gently
+	pulled down instead of clipped. What you see on screen is what you get in the file.</p>
+	<p><a href="washed-out-hdr-screenshots/">How to fix washed out HDR screenshots on Windows, step by step</a></p>
+
+	<h2>What it does</h2>
+	<div class="cards">
+		<div class="card"><h3>HDR-correct capture</h3><p>Correct colours on HDR monitors, on mixed HDR and SDR setups and across several monitors at once.</p></div>
+		<div class="card"><h3>Instant region snip</h3><p>PrintScreen freezes the screen at once. Drag a region, with a zoom loupe for pixel-exact edges.</p></div>
+		<div class="card"><h3>Annotate</h3><p>Rectangle, ellipse, arrow, line, pen, highlighter, text and pixelate to hide private details.</p></div>
+		<div class="card"><h3>Copy, save, upload</h3><p>Ctrl+C to the clipboard, Ctrl+S to a PNG, or upload to your own share provider and get a link.</p></div>
+		<div class="card"><h3>Record MP4 or GIF</h3><p>Record the selected area as a video or a GIF with the same correct colours.</p></div>
+		<div class="card"><h3>Keep the HDR original</h3><p>Optionally save the untouched HDR picture as a .jxr file next to the PNG.</p></div>
+	</div>
+
+	<h2>How to take an HDR screenshot</h2>
+	<ol>
+		<li>Download RoeSnip and open it. It sits in the system tray.</li>
+		<li>Press <kbd>PrintScreen</kbd>. The screen dims and freezes.</li>
+		<li>Drag over the area you want. Press <kbd>Esc</kbd> to cancel.</li>
+		<li>Draw on it if you like, then press <kbd>Ctrl</kbd>+<kbd>C</kbd> to copy or <kbd>Ctrl</kbd>+<kbd>S</kbd> to save.</li>
+	</ol>
+
+	<h2>HDR support by system</h2>
+	<div class="scroll">
+	<table>
+		<tr><th></th><th>Windows 10 (2004 or newer) and 11</th><th>Linux (X11, Wayland)</th><th>macOS</th></tr>
+		<tr><td>HDR-correct capture</td><td>Yes</td><td>Yes on GNOME 50 or newer with HDR on for the monitor, normal (SDR) otherwise</td><td>On macOS 15 or newer with Apple silicon, normal (SDR) otherwise</td></tr>
+		<tr><td>Keep the HDR original (.jxr)</td><td>Yes</td><td>Yes, for HDR captures</td><td>Yes, for HDR screenshots</td></tr>
+		<tr><td>Annotate, colour picker, MP4 and GIF recording</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+	</table>
+	</div>
+
+	<h2>More</h2>
+	<div class="cards">
+		<a class="card" href="hdr-screenshot-windows/"><h3>HDR screenshots on Windows</h3><p>Windows 11 and 10: how to capture with HDR on and keep the HDR original.</p></a>
+		<a class="card" href="hdr-screenshot-mac/"><h3>HDR screenshots on Mac</h3><p>macOS 15 or newer with Apple silicon, plus Intel Macs.</p></a>
+		<a class="card" href="washed-out-hdr-screenshots/"><h3>Fix washed out HDR screenshots</h3><p>Why it happens on Windows 10 and 11 and every way to fix it.</p></a>
+		<a class="card" href="lightshot-alternative/"><h3>Lightshot alternative for HDR</h3><p>The same hotkey and drag workflow, with correct colours on HDR screens.</p></a>
+		<a class="card" href="hdr-screenshot-linux/"><h3>HDR screenshots on Linux</h3><p>GNOME on Wayland with HDR turned on, plus X11 and other desktops.</p></a>
+	</div>
+
+	<h2>Questions</h2>
+	<h3>Is RoeSnip free?</h3>
+	<p>Yes. It is free and open source under the MIT license, with no account and no ads. The
+	source code is on <a href="https://github.com/roe69/roesnip">GitHub</a>.</p>
+	<h3>Does it replace the Windows Snipping Tool?</h3>
+	<p>It can. On Windows it asks once whether to take PrintScreen over from the Snipping Tool. If
+	you say no, it uses Ctrl+PrintScreen instead. You can change the hotkey in Settings.</p>
+	<h3>Can it record the screen?</h3>
+	<p>Yes. Select an area and record it as an MP4 or a GIF. Recordings are made from the
+	tone-mapped frames, so the colours match the screenshots. They are normal (SDR) files, not HDR
+	video.</p>
+	<h3>Where do uploads go?</h3>
+	<p>To the share provider you pick in Settings. One option is
+	<a href="https://roe69.github.io/roeshare/">RoeShare</a>, a free file sharing server you host
+	yourself, so your screenshots stay on your own server and still
+	<a href="https://roe69.github.io/roeshare/screenshot-host/">embed in Discord</a>.</p>
+	<h3>Does it update itself?</h3>
+	<p>Yes. Pick Install RoeSnip in the tray menu once and it starts at login and keeps itself up
+	to date.</p>
+</main>
+
+<footer class="site">
+	<div class="wrap">RoeSnip is free and open source (MIT).
+	<a href="https://github.com/roe69/roesnip">Source on GitHub</a> |
+	<a href="https://github.com/roe69/roesnip/releases/latest">Latest release</a> |
+	<a href="https://github.com/roe69/roesnip/issues/new">Report a problem</a></div>
+</footer>
+<script src="download.js?v=3" defer></script>
+</body>
+</html>

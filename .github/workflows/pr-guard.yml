@@ -14,9 +14,10 @@ name: PR Guard
 #   * the diff is read through the API and handled as data by jq/grep,
 #   * nothing from github.event.pull_request.* is interpolated into a run: block; the PR number
 #     goes through env and is checked to be numeric.
-# Runs on GitHub-hosted ubuntu-latest ONLY. Never self-hosted: our build and signing runners (see
-# release.yml) must never see PR-triggered work. If a future change needs to build
-# or test a PR, that is a separate `pull_request` workflow on a GitHub-hosted runner with no token.
+# Runs on our own `public-runner` (house docker/github-runner: a container of this repo's own with
+# no secret, no shared volume and no route to our network), never on the build or signing runners
+# (see release.yml), which must not see PR-triggered work. That runner is persistent, so nothing
+# that executes pull request content may ever be added to a job on it.
 
 on:
   pull_request_target:
@@ -39,7 +40,7 @@ concurrency:
 jobs:
   scan:
     name: scan
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, public-runner]
     timeout-minutes: 10
     steps:
       - name: Scan the changed paths and added lines
@@ -51,6 +52,8 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          # Persistent runner, no checkout: work in a fresh directory and leave nothing behind.
+          work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT; cd "$work"
           number="${EVENT_PR:-$INPUT_PR}"
           case "$number" in ""|*[!0-9]*) echo "::error::not a pull request number"; exit 1 ;; esac
 
@@ -98,7 +101,7 @@ jobs:
           jq -r '
             def clean: gsub("[`\r\n]"; "?");
             def line_rules:
-              [ [ "self-hosted|win-build|linux-build","adds a self-hosted runner label" ],
+              [ [ "self-hosted|public-runner|win-build|linux-build|linux-release|mac-arm-build","adds a self-hosted runner label" ],
                 [ "id-token:\\s*write", "grants an OIDC token" ],
                 [ "pull_request_target", "adds a pull_request_target trigger" ],
                 [ "secrets\\.|google-github-actions/auth|workload_identity_provider", "references secrets or Google Cloud auth" ],
@@ -112,14 +115,14 @@ jobs:
             | "- `\($f.filename | clean)`: \($r[1])"
           ' files.json | sort -u > line-hits.txt
 
-          # Runner selection in workflow files: only a plain GitHub-hosted image (ubuntu-*, windows-*, macos-*)
-          # is safe. Flags a runs-on / runner / labels value that is anything else (a self-hosted label list, an
-          # expression, a matrix variable), and a bare list item or quoted label naming Windows, X64, ARM64,
-          # Linux, linux-* or win-* (the default labels of our own runners). Comment lines are skipped.
+          # Runner selection in workflow files: every job of ours runs on our own machines, so any added
+          # runs-on line is worth a read (which runner, and does the job belong there), as is a runner /
+          # labels value or a bare list item naming one of our labels or the default ones. Comment lines
+          # are skipped.
           jq -r '
             def clean: gsub("[`\r\n]"; "?");
             def runner_rules:
-              [ [ "^\\+(?!\\s*#)\\s*(-\\s*)?runs-on\\s*:\\s*(?![\"'"'"']?(ubuntu|windows|macos)-[A-Za-z0-9._-]+[\"'"'"']?\\s*(#.*)?$)\\S", "runs-on is not one plain GitHub-hosted image" ],
+              [ [ "^\\+(?!\\s*#)\\s*(-\\s*)?runs-on\\s*:", "adds or changes a runs-on (which runner a job lands on)" ],
                 [ "^\\+(?!\\s*#)\\s*(-\\s*)?(runner|labels)\\s*:.*(?i:[\"\\[,\\s](self-hosted|windows|x64|arm64|linux|linux-[a-z0-9-]+|win-[a-z0-9-]+)[\"\\],\\s])", "names a self-hosted or default runner label" ],
                 [ "^\\+\\s*-\\s*[\"'"'"']?(?i:self-hosted|windows|x64|arm64|linux|linux-[a-z0-9-]+|win-[a-z0-9-]+)[\"'"'"']?\\s*(#.*)?$", "list item names a self-hosted or default runner label" ] ];
             .[] | . as $f

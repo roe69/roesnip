@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HDR screenshot tool for Mac (macOS) | RoeSnip</title>
+<meta name="description" content="RoeSnip is a free, open source screenshot tool and screen recorder for Mac. HDR screenshots on macOS 15 or newer with Apple silicon, region capture, annotations, MP4 and GIF recording.">
+<link rel="canonical" href="https://roe69.github.io/roesnip/hdr-screenshot-mac/">
+<link rel="icon" type="image/svg+xml" href="../icon.svg?v=3">
+<link rel="stylesheet" href="../style.css?v=3">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="RoeSnip">
+<meta property="og:title" content="HDR screenshot tool for Mac (macOS)">
+<meta property="og:description" content="HDR screenshots on macOS 15 or newer with Apple silicon, plus region capture, annotations and MP4 and GIF recording.">
+<meta property="og:url" content="https://roe69.github.io/roesnip/hdr-screenshot-mac/">
+<meta property="og:image" content="https://roe69.github.io/roesnip/screenshot.png">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "How do I take an HDR screenshot on a Mac?",
+      "acceptedAnswer": { "@type": "Answer", "text": "On macOS 15 or newer with Apple silicon, RoeSnip asks macOS for an HDR screenshot and saves a normal PNG with correct colours. It can also keep the HDR original as a .jxr file. On older macOS versions and Intel Macs it takes a normal (SDR) screenshot." }
+    },
+    {
+      "@type": "Question",
+      "name": "Is there a Lightshot or Snipping Tool style app for Mac?",
+      "acceptedAnswer": { "@type": "Answer", "text": "RoeSnip gives that workflow on macOS: a hotkey freezes the screen, you drag a region, annotate it, then copy, save or upload. It also records the area as MP4 or GIF." }
+    },
+    {
+      "@type": "Question",
+      "name": "Does RoeSnip run on Intel Macs?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Yes. There is a download for Apple silicon and one for Intel. HDR screenshots need Apple silicon and macOS 15 or newer." }
+    }
+  ]
+}
+</script>
+</head>
+<body>
+<header class="site">
+	<div class="wrap">
+		<a class="brand" href="../"><img src="../icon.svg?v=3" alt="" width="30" height="30">RoeSnip</a>
+		<nav>
+			<a href="../washed-out-hdr-screenshots/">Washed out HDR fix</a>
+			<a href="../lightshot-alternative/">Lightshot alternative</a>
+			<a href="https://github.com/roe69/roesnip">GitHub</a>
+		</nav>
+	</div>
+</header>
+
+<main class="wrap">
+	<h1>HDR screenshot tool for Mac</h1>
+	<p class="lead">RoeSnip is a free, open source snipping tool and screen recorder for macOS. On
+	a recent Mac it takes HDR screenshots and saves them with correct colours. Drag a region, draw
+	on it, then copy, save or upload.</p>
+
+	<div class="downloads" data-download data-os="mac">
+		<a class="btn primary" href="https://github.com/roe69/roesnip/releases/latest/download/RoeSnip-osx-arm64.dmg">Download for Mac<small>Apple silicon (M1 or newer) .dmg</small></a>
+		<a class="btn" href="https://github.com/roe69/roesnip/releases/latest/download/RoeSnip-osx-x64.dmg">Intel Mac<small>x64 .dmg</small></a>
+	</div>
+	<p class="note">Not sure which Mac you have? Apple menu, About This Mac: "Chip: Apple M..." is
+	Apple silicon, "Processor: Intel" is Intel.</p>
+
+	<h2>Install</h2>
+	<ol>
+		<li>Open the .dmg and drag RoeSnip to Applications.</li>
+		<li>The first time, right-click RoeSnip and choose Open.</li>
+		<li>Allow Screen Recording when macOS asks. RoeSnip needs it to see the screen.</li>
+		<li>RoeSnip sits in the menu bar. Click its icon and pick Install RoeSnip so it starts at
+		login and keeps itself up to date.</li>
+	</ol>
+
+	<h2>How to take a screenshot</h2>
+	<ol>
+		<li>Press the capture hotkey, or click the RoeSnip icon in the menu bar and pick Capture.
+		The screen dims and freezes. You can set any hotkey you like in Settings.</li>
+		<li>Drag over the area you want.</li>
+		<li>Draw on it if you like, then copy it, save it as a PNG or upload it.</li>
+	</ol>
+
+	<h2>HDR on macOS</h2>
+	<p>On <strong>macOS 15 or newer with Apple silicon</strong>, RoeSnip asks macOS for an HDR
+	screenshot and converts it itself. Normal windows look exactly as they do on a regular display
+	and bright HDR highlights are rolled off instead of clipped. Turn on "Save HDR copy" in
+	Settings to also keep the HDR original as a <code>.jxr</code> file next to the PNG.</p>
+	<div class="scroll">
+	<table>
+		<tr><th>Mac</th><th>Screenshot</th></tr>
+		<tr><td>Apple silicon, macOS 15 or newer</td><td>HDR-correct, optional .jxr HDR original</td></tr>
+		<tr><td>Apple silicon, older macOS</td><td>Normal (SDR)</td></tr>
+		<tr><td>Intel Mac</td><td>Normal (SDR)</td></tr>
+	</table>
+	</div>
+
+	<h2>What you get</h2>
+	<div class="cards">
+		<div class="card"><h3>Region snip</h3><p>The screen freezes at once. Drag a region, with a zoom loupe for exact edges.</p></div>
+		<div class="card"><h3>Annotate</h3><p>Rectangle, ellipse, arrow, line, pen, highlighter, text and pixelate.</p></div>
+		<div class="card"><h3>Record MP4 or GIF</h3><p>Record the selected area as a video or a GIF.</p></div>
+		<div class="card"><h3>Copy, save, upload</h3><p>To the clipboard, to a PNG, or to your own share provider for a link.</p></div>
+	</div>
+
+	<h2>Questions</h2>
+	<h3>Why does macOS ask for Screen Recording permission again after an update?</h3>
+	<p>The app is only ad-hoc signed, so macOS may treat an updated copy as a new app and ask
+	again. Allow it once more and captures work as before.</p>
+	<h3>Is this a Lightshot or Snipping Tool style app for Mac?</h3>
+	<p>Yes, it is the same workflow: hotkey, drag a region, annotate, then copy, save or upload.
+	See <a href="../lightshot-alternative/">RoeSnip as a Lightshot alternative</a>.</p>
+	<h3>Does it cost anything?</h3>
+	<p>No. RoeSnip is free and open source under the MIT license.</p>
+</main>
+
+<footer class="site">
+	<div class="wrap">RoeSnip is free and open source (MIT).
+	<a href="https://github.com/roe69/roesnip">Source on GitHub</a> |
+	<a href="https://github.com/roe69/roesnip/releases/latest">Latest release</a> |
+	<a href="https://github.com/roe69/roesnip/issues/new">Report a problem</a></div>
+</footer>
+<script src="../download.js?v=3" defer></script>
+</body>
+</html>

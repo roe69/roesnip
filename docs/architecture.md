@@ -22,10 +22,10 @@ untouched HDR original can be saved as JPEG XR (Windows through WIC, Linux and m
 ## Projects
 
 ```
-src/RoeSnip/                    WPF app, Windows only (net8.0-windows10.0.22621.0): tray, overlay,
+src/RoeSnip/                    WPF app, Windows only (net10.0-windows10.0.22621.0): tray, overlay,
                                 annotations, recording, sharing, self-update. Ships as RoeSnip.exe.
-src/RoeSnip.App/                Avalonia 12 app (net8.0 and net8.0-windows...): Linux, macOS and Windows.
-src/RoeSnip.Core/               net8.0, no UI dependency: capture contracts, tone mapping, imaging
+src/RoeSnip.App/                Avalonia 12 app (net10.0 and net10.0-windows...): Linux, macOS and Windows.
+src/RoeSnip.Core/               net10.0, no UI dependency: capture contracts, tone mapping, imaging
                                 (SkiaSharp), settings, updates, overlay math, recording, sharing.
 src/RoeSnip.Platform.Windows/   Desktop Duplication + WGC capture, SDR white level, JPEG XR, MP4.
 src/RoeSnip.Platform.Linux/     Portal / ScreenCast (PipeWire) / X11 capture, GStreamer MP4.

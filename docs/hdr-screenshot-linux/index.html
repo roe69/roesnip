@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HDR screenshot tool for Linux (GNOME, Wayland, X11) | RoeSnip</title>
+<meta name="description" content="RoeSnip takes correct HDR screenshots on Linux: GNOME 50 or newer on Wayland with HDR on. Region capture, annotations, MP4 and GIF recording on X11 and Wayland. Free, open source AppImage.">
+<link rel="canonical" href="https://roe69.github.io/roesnip/hdr-screenshot-linux/">
+<link rel="icon" type="image/svg+xml" href="../icon.svg?v=3">
+<link rel="stylesheet" href="../style.css?v=3">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="RoeSnip">
+<meta property="og:title" content="HDR screenshot tool for Linux (GNOME, Wayland, X11)">
+<meta property="og:description" content="Correct HDR screenshots on GNOME with HDR on, plus region capture, annotations and MP4 and GIF recording on X11 and Wayland.">
+<meta property="og:url" content="https://roe69.github.io/roesnip/hdr-screenshot-linux/">
+<meta property="og:image" content="https://roe69.github.io/roesnip/screenshot.png">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "How do I take an HDR screenshot on Linux?",
+      "acceptedAnswer": { "@type": "Answer", "text": "On GNOME 50 or newer with HDR turned on for the monitor, RoeSnip captures the real HDR picture and converts it to a normal PNG with correct colours. It can also keep the untouched HDR original as a .jxr file." }
+    },
+    {
+      "@type": "Question",
+      "name": "Does RoeSnip work on Wayland?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Yes. On Wayland the first PrintScreen shows your desktop's screen share dialog once. After that, captures are instant. X11 works too." }
+    },
+    {
+      "@type": "Question",
+      "name": "Is there a Lightshot or ShareX style screenshot tool for Linux?",
+      "acceptedAnswer": { "@type": "Answer", "text": "RoeSnip gives the same workflow on Linux: press PrintScreen, drag a region, annotate, then copy, save or upload. It also records the area as MP4 or GIF." }
+    }
+  ]
+}
+</script>
+</head>
+<body>
+<header class="site">
+	<div class="wrap">
+		<a class="brand" href="../"><img src="../icon.svg?v=3" alt="" width="30" height="30">RoeSnip</a>
+		<nav>
+			<a href="../washed-out-hdr-screenshots/">Washed out HDR fix</a>
+			<a href="../lightshot-alternative/">Lightshot alternative</a>
+			<a href="https://github.com/roe69/roesnip">GitHub</a>
+		</nav>
+	</div>
+</header>
+
+<main class="wrap">
+	<h1>HDR screenshot tool for Linux</h1>
+	<p class="lead">RoeSnip is a free, open source snipping tool and screen recorder for Linux. On
+	GNOME with HDR turned on it captures the real HDR picture and saves a screenshot with correct
+	colours. It runs on Wayland and X11.</p>
+
+	<div class="downloads" data-download data-os="linux">
+		<a class="btn primary" href="https://github.com/roe69/roesnip/releases/latest/download/RoeSnip-linux-x64.AppImage">Download for Linux<small>Intel / AMD 64-bit AppImage</small></a>
+		<a class="btn" href="https://github.com/roe69/roesnip/releases/latest/download/RoeSnip-linux-arm64.AppImage">Linux on ARM<small>arm64 AppImage</small></a>
+	</div>
+	<p class="note">No FUSE on your system? Take the <code>.tar.gz</code> from the
+	<a href="https://github.com/roe69/roesnip/releases/latest">release page</a> instead.</p>
+
+	<h2>Install</h2>
+	<ol>
+		<li>Download the AppImage.</li>
+		<li>In your file manager, right-click it, open Properties and tick "Allow executing as
+		program" (the wording differs between desktops). Or run
+		<code>chmod +x RoeSnip-linux-x64.AppImage</code> once.</li>
+		<li>Double-click it. RoeSnip starts as a tray icon.</li>
+		<li>Right-click the tray icon and pick Install RoeSnip. It then starts at login and
+		keeps itself up to date.</li>
+		<li>RoeSnip takes over the <kbd>PrintScreen</kbd> key by itself. You can turn that off in
+		Settings.</li>
+	</ol>
+
+	<h2>HDR on Linux</h2>
+	<p>HDR on the Linux desktop is new. When a monitor is in HDR mode, a screenshot taken the old
+	way is the desktop's own flattened copy, not the HDR picture, and bright HDR content can come
+	out wrong.</p>
+	<p>On <strong>GNOME 50 or newer</strong> with HDR turned on for the monitor in the
+	display settings, RoeSnip asks for the real HDR frame and tone-maps it itself. Normal windows look
+	exactly as they do on a regular monitor and bright highlights are rolled off instead of
+	clipped. On other desktops, and on monitors with HDR off, RoeSnip takes a normal (SDR)
+	screenshot.</p>
+	<div class="scroll">
+	<table>
+		<tr><th>Setup</th><th>Screenshot</th></tr>
+		<tr><td>GNOME 50 or newer, Wayland, HDR on for the monitor</td><td>HDR-correct, optional .jxr HDR original</td></tr>
+		<tr><td>GNOME with HDR off, older GNOME</td><td>Normal (SDR)</td></tr>
+		<tr><td>KDE Plasma and other Wayland desktops</td><td>Normal (SDR)</td></tr>
+		<tr><td>X11</td><td>Normal (SDR)</td></tr>
+	</table>
+	</div>
+
+	<h2>What you get</h2>
+	<div class="cards">
+		<div class="card"><h3>Region snip</h3><p>PrintScreen freezes every monitor. Drag a region, with a zoom loupe for exact edges.</p></div>
+		<div class="card"><h3>Annotate</h3><p>Rectangle, ellipse, arrow, line, pen, highlighter, text and pixelate.</p></div>
+		<div class="card"><h3>Record MP4 or GIF</h3><p>Record the selected area. Press PrintScreen again to stop.</p></div>
+		<div class="card"><h3>Copy, save, upload</h3><p>Ctrl+C, Ctrl+S, or Ctrl+U to your own share provider.</p></div>
+	</div>
+
+	<h2>Questions</h2>
+	<h3>Does it work on Wayland?</h3>
+	<p>Yes. The first PrintScreen shows your desktop's screen share dialog. Choose all monitors or
+	Entire screen, then Share. After that, captures are instant and you are not asked again.</p>
+	<h3>How do I keep the HDR original?</h3>
+	<p>Turn on "Save HDR copy" in Settings. HDR captures then also write a .jxr file next to the
+	PNG.</p>
+	<h3>Is this a Lightshot or ShareX style tool for Linux?</h3>
+	<p>It is the same workflow: hotkey, drag a region, annotate, then copy, save or upload. See
+	<a href="../lightshot-alternative/">RoeSnip as a Lightshot alternative</a>.</p>
+	<h3>Which distributions does it run on?</h3>
+	<p>The AppImage is one file that runs on most 64-bit distributions with nothing else to
+	install. It is developed and tested on Ubuntu with GNOME.</p>
+</main>
+
+<footer class="site">
+	<div class="wrap">RoeSnip is free and open source (MIT).
+	<a href="https://github.com/roe69/roesnip">Source on GitHub</a> |
+	<a href="https://github.com/roe69/roesnip/releases/latest">Latest release</a> |
+	<a href="https://github.com/roe69/roesnip/issues/new">Report a problem</a></div>
+</footer>
+<script src="../download.js?v=3" defer></script>
+</body>
+</html>

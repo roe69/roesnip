@@ -21,7 +21,7 @@ On a Linux box without libSkiaSharp the Core tests that decode PNGs fail, and
 `SelfExtractCleanupTests.SiblingLocked` fails on Linux only.
 
 `RoeSnip.App` multi-targets, so `dotnet run` and `dotnet publish` need `-f` (for example
-`-f net8.0-windows10.0.22621.0`). On Windows the Avalonia app is a WinExe: invoke the built exe
+`-f net10.0-windows10.0.22621.0`). On Windows the Avalonia app is a WinExe: invoke the built exe
 directly, because `dotnet run` output cannot be piped or redirected.
 
 ## Platform checks that need a person

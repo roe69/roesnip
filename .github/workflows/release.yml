@@ -20,10 +20,22 @@ name: release
 # volumes and network, no repo code ever runs there; it holds the release-write token), the
 # Windows build on a SEPARATE runner `win-roesnip-build` (label `win-build-roesnip`) on the same
 # Windows VM 104 as the signer, but as the unprivileged local user `roesnip-build` with its own
-# work dir and tool cache and no access to the signing runner's folders. osx-x64 builds on the
-# Intel Mac mini as the hidden non-admin user `roesnip-build` (runner `mac-roesnip-build`, label
-# `macos-build-roesnip`); linux-arm64 and osx-arm64 stay GitHub-hosted (no self-hosted arm64). Every self-hosted job carries the job-level `if`
-# below (main, workflow_dispatch, actor and triggering actor roe69); the hosted legs carry it too.
+# work dir and tool cache and no access to the signing runner's folders. osx-arm64 and osx-x64
+# build on our Apple Silicon Mac mini, in its macOS VM, as the hidden non-admin user `gh-roesnip`
+# (runners `macarm-roesnip-1` and `-2`, label `mac-arm-build-roesnip`, so the two legs run side by
+# side; osx-x64 is cross-built and its JxrEncApp smoke test runs under Rosetta 2). linux-arm64
+# builds in that Mac's Linux VM, in this repo's own container (`linuxarm-roesnip`, label
+# `linux-build-arm`). Both VMs reach the internet only, not our network, with one exception (below).
+# Every job carries the job-level `if` below (main, workflow_dispatch, actor and triggering actor roe69).
+#
+# HAND-OVER BETWEEN JOBS: no GitHub artifacts (each was an upload and a download over the home
+# uplink). build-windows -> sign-windows: a folder on the Windows VM they share (WIN_DROP), so
+# the build user still has no path to our network. Everything else -> release: the artifact store
+# on our LAN (house docker/artifact-store), the single LAN address and port the build runners and
+# the two Linux containers can reach, through an account that can read and write under /roesnip
+# only (secrets LAN_ARTIFACT_URL / LAN_ARTIFACT_TOKEN). Neither the folder nor the store is
+# trusted: every file's sha256 travels through GitHub as a job output and the receiving job checks
+# the bytes it got before it signs or publishes them.
 #
 # WINDOWS SIGNING (same model as installer-src, hardened for a public repo): build-windows runs repo
 # code and NuGet restore on the unprivileged build runner above, with no OIDC token. Only
@@ -65,6 +77,10 @@ permissions:
 concurrency:
   group: release
   cancel-in-progress: false
+
+env:
+  # On the Windows VM: written by the build runner's user, read by the signing runner.
+  WIN_DROP: C:\runner-sandbox\drop
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -232,71 +248,72 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'a NuGet lock file differs from the checked-out commit' }
           "$($expected.Count) lock files present and committed"
 
-      # The VM has the .NET 8 SDK installed machine-wide (setup-dotnet would install to Program
+      # The VM has the .NET 10 SDK installed machine-wide (setup-dotnet would install to Program
       # Files, which this user cannot write).
       - name: Check the .NET SDK
         run: |
           $v = dotnet --version
           "dotnet $v"
-          if ($v -notmatch '^8\.') { throw "expected a .NET 8 SDK, found $v" }
+          if ($v -notmatch '^10\.') { throw "expected a .NET 10 SDK, found $v" }
 
       # RestoreLockedMode on every command: restore must match the committed packages*.lock.json.
       - name: Build solution (Release)
         run: dotnet build RoeSnip.sln -c Release -p:RestoreLockedMode=true
 
-      - name: Test
-        run: dotnet test RoeSnip.sln -c Release --no-build
+      # The tests take longer than the three publishes and their uploads together, so they run beside
+      # them and "Test result" below fails the job (and with it the release) on any failure. The
+      # test hosts load only their own bin folders, which no publish writes to.
+      - name: Start the tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $log = Join-Path $env:RUNNER_TEMP "test-$($env:GITHUB_RUN_ID)-$($env:GITHUB_RUN_ATTEMPT).log"
+          Remove-Item -Force -ErrorAction SilentlyContinue $log, "$log.exit"
+          "TEST_LOG=$log" | Add-Content $env:GITHUB_ENV
+          $cmd = "dotnet test RoeSnip.sln -c Release --no-build *> '$log'; `$LASTEXITCODE | Set-Content -Encoding ascii '$log.exit'"
+          Start-Process pwsh -ArgumentList '-NoProfile', '-NonInteractive', '-Command', $cmd -WindowStyle Hidden
 
       # win-x64.pubxml pins RuntimeIdentifier/SelfContained/PublishSingleFile (ReadyToRun and
       # single-file compression are deliberately OFF - see the pubxml's comments before changing).
-      # Output: src/RoeSnip/bin/Release/net8.0-windows10.0.22621.0/win-x64/publish/RoeSnip.exe.
+      # Output: src/RoeSnip/bin/Release/net10.0-windows10.0.22621.0/win-x64/publish/RoeSnip.exe.
       - name: Publish WPF app (win-x64)
         # -r win-x64 (the profile's own RID) selects packages.win-x64.lock.json for the locked restore.
         run: dotnet publish src/RoeSnip/RoeSnip.csproj -c Release -r win-x64 -p:PublishProfile=win-x64 -p:RestoreLockedMode=true -p:Version=${{ needs.prep.outputs.version }}
-
-      - name: Upload RoeSnip.exe
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: win
-          path: src/RoeSnip/bin/Release/net8.0-windows10.0.22621.0/win-x64/publish/RoeSnip.exe
-          if-no-files-found: error
 
       # RoeSnip.App (the Avalonia cross-platform port) ships its own distinctly-named Windows asset
       # so its self-updater (AppShell/UpdateManager.cs) can never collide with the WPF app's own
       # "RoeSnip.exe" asset above - see that file's doc comment. win-x64.pubxml pins the same
       # SelfContained/PublishSingleFile/ReadyToRun-off shape as the WPF app's own profile; -f/-r are
-      # passed explicitly because a multi-targeted project (net8.0 + this windows TFM) can't resolve
+      # passed explicitly because a multi-targeted project (net10.0 + this windows TFM) can't resolve
       # which one to publish from the pubxml's own TargetFramework alone (NETSDK1129).
       - name: Publish RoeSnip.App (win-x64)
-        run: dotnet publish src/RoeSnip.App/RoeSnip.App.csproj -c Release -f net8.0-windows10.0.22621.0 -r win-x64 -p:PublishProfile=win-x64 -p:RestoreLockedMode=true -p:Version=${{ needs.prep.outputs.version }}
+        run: dotnet publish src/RoeSnip.App/RoeSnip.App.csproj -c Release -f net10.0-windows10.0.22621.0 -r win-x64 -p:PublishProfile=win-x64 -p:RestoreLockedMode=true -p:Version=${{ needs.prep.outputs.version }}
 
       - name: Rename RoeSnip.App Windows asset
-        run: mv src/RoeSnip.App/bin/Release/net8.0-windows10.0.22621.0/win-x64/publish/RoeSnip.exe src/RoeSnip.App/bin/Release/net8.0-windows10.0.22621.0/win-x64/publish/RoeSnipApp-win-x64.exe
-
-      - name: Upload RoeSnip.App Windows asset
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: win-app
-          path: src/RoeSnip.App/bin/Release/net8.0-windows10.0.22621.0/win-x64/publish/RoeSnipApp-win-x64.exe
-          if-no-files-found: error
+        run: mv src/RoeSnip.App/bin/Release/net10.0-windows10.0.22621.0/win-x64/publish/RoeSnip.exe src/RoeSnip.App/bin/Release/net10.0-windows10.0.22621.0/win-x64/publish/RoeSnipApp-win-x64.exe
 
       # RoeSnip.App for Windows on ARM: cross-published on the x64 runner (pure managed + system
       # D3D/MF DLLs; SharpHook/SkiaSharp/HarfBuzz ship win-arm64 natives). Same single-file shape.
       - name: Publish RoeSnip.App (win-arm64)
-        run: dotnet publish src/RoeSnip.App/RoeSnip.App.csproj -c Release -f net8.0-windows10.0.22621.0 -r win-arm64 -p:PublishProfile=win-arm64 -p:RestoreLockedMode=true -p:Version=${{ needs.prep.outputs.version }}
+        run: dotnet publish src/RoeSnip.App/RoeSnip.App.csproj -c Release -f net10.0-windows10.0.22621.0 -r win-arm64 -p:PublishProfile=win-arm64 -p:RestoreLockedMode=true -p:Version=${{ needs.prep.outputs.version }}
 
       - name: Rename RoeSnip.App win-arm64 asset
         shell: pwsh
         run: |
-          $out = 'src/RoeSnip.App/bin/Release/net8.0-windows10.0.22621.0/win-arm64/publish'
+          $out = 'src/RoeSnip.App/bin/Release/net10.0-windows10.0.22621.0/win-arm64/publish'
           Move-Item "$out/RoeSnip.exe" "$out/RoeSnipApp-win-arm64.exe"
 
-      - name: Upload RoeSnip.App win-arm64 asset
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: win-app-arm64
-          path: src/RoeSnip.App/bin/Release/net8.0-windows10.0.22621.0/win-arm64/publish/RoeSnipApp-win-arm64.exe
-          if-no-files-found: error
+      # No exit file after 20 minutes, or any exit code but 0, fails the job.
+      - name: Test result
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $deadline = (Get-Date).AddMinutes(20)
+          while (-not (Test-Path "$env:TEST_LOG.exit") -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
+          if (Test-Path $env:TEST_LOG) { Get-Content $env:TEST_LOG }
+          if (-not (Test-Path "$env:TEST_LOG.exit")) { throw 'the tests did not finish in 20 minutes' }
+          $code = (Get-Content -Raw "$env:TEST_LOG.exit").Trim()
+          if ($code -ne '0') { throw "dotnet test exited with $code" }
 
       # A missing packages*.lock.json is NOT an error in locked mode: restore writes a fresh one and
       # carries on. So fail if any restore above created or changed one.
@@ -306,20 +323,27 @@ jobs:
           $d = git status --porcelain --untracked-files=all -- ':(glob)**/packages*.lock.json'
           if ($d) { $d; throw 'a restore created or changed a NuGet lock file' }
 
-      # sign-windows compares what it downloads with these (job outputs travel outside the artifacts).
-      - name: Record sha256 of the three exes
+      # The exes do not travel through GitHub: sign-windows runs on this same VM and reads them from
+      # the drop folder (house setup-runner-sandboxed.ps1; this user may write there, and needs no
+      # network path for it). It checks each copy against the sha256 recorded here, which travels as
+      # a job output. Runs are serialised (concurrency above), so older drops are removed first.
+      - name: Record sha256 of the three exes and hand them to the signer
         id: hash
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $b = 'src/RoeSnip.App/bin/Release/net8.0-windows10.0.22621.0'
+          $b = 'src/RoeSnip.App/bin/Release/net10.0-windows10.0.22621.0'
           $map = [ordered]@{
-            sha_win       = 'src/RoeSnip/bin/Release/net8.0-windows10.0.22621.0/win-x64/publish/RoeSnip.exe'
+            sha_win       = 'src/RoeSnip/bin/Release/net10.0-windows10.0.22621.0/win-x64/publish/RoeSnip.exe'
             sha_app_x64   = "$b/win-x64/publish/RoeSnipApp-win-x64.exe"
             sha_app_arm64 = "$b/win-arm64/publish/RoeSnipApp-win-arm64.exe"
           }
+          Get-ChildItem -Force $env:WIN_DROP | Remove-Item -Recurse -Force
+          $drop = Join-Path $env:WIN_DROP $env:GITHUB_RUN_ID
+          New-Item -ItemType Directory $drop | Out-Null
           foreach ($k in $map.Keys) {
             $h = (Get-FileHash $map[$k] -Algorithm SHA256).Hash.ToLowerInvariant()
+            Copy-Item $map[$k] $drop
             "$k=$h" | Add-Content $env:GITHUB_OUTPUT
             "$h  $($map[$k])"
           }
@@ -331,23 +355,30 @@ jobs:
           if ($env:NUGET_CACHE_DIR) { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $env:NUGET_CACHE_DIR }
 
   # ---------------------------------------------------------------------------
-  # 2b. Cross-platform (RoeSnip.App, net8.0): one matrix leg per shippable arch;
+  # 2b. Cross-platform (RoeSnip.App, net10.0): one matrix leg per shippable arch;
   #     the steps branch on runner.os. Linux: .AppImage (self-updates) + .tar.gz of
   #     the publish folder. macOS: unsigned .dmg + RoeSnip-osx-<arch>.app.tar.gz
-  #     (the self-update asset). osx-x64 builds natively on our Intel Mac mini (runner
-  #     `mac-roesnip-build`, hidden non-admin user `roesnip-build`, house docs/mac-mini.md);
-  #     osx-arm64 on GitHub's Apple Silicon image. linux-arm64 builds natively on ubuntu-24.04-arm.
+  #     (the self-update asset). Both osx legs build on our Apple Silicon Mac mini (the
+  #     macOS Tart VM, runner label `mac-arm-build-roesnip`; osx-x64 runs under Rosetta),
+  #     house docs/mac-mini-arm-plan.md. linux-arm64 builds on the same mini's Linux VM.
+  #     The Intel Mac mini's runner is retired (unregistered 2026-12-04).
   #     .rpm / .deb packages are deliberately not built.
   # ---------------------------------------------------------------------------
   build-xplat:
     name: Build ${{ matrix.rid }}
     needs: prep
-    # runner is a JSON runs-on value: linux-x64 on our container, osx-x64 on our Intel Mac mini, the
-    # arm64 legs GitHub-hosted (no self-hosted arm64).
+    # runner is a JSON runs-on value: linux-x64 on our container, the other three on our Apple
+    # Silicon Mac mini (macOS VM for both osx legs, Linux VM for linux-arm64).
     runs-on: ${{ fromJSON(matrix.runner) }}
     if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == 'roe69' && github.triggering_actor == 'roe69'
     permissions:
       contents: read
+    # "<sha256>:<file name>," per file; each matrix leg sets only its own.
+    outputs:
+      files_linux_x64: ${{ steps.lan.outputs.files_linux_x64 }}
+      files_linux_arm64: ${{ steps.lan.outputs.files_linux_arm64 }}
+      files_osx_arm64: ${{ steps.lan.outputs.files_osx_arm64 }}
+      files_osx_x64: ${{ steps.lan.outputs.files_osx_x64 }}
     strategy:
       fail-fast: false
       matrix:
@@ -356,13 +387,13 @@ jobs:
             runner: '["self-hosted","linux-build"]'
             appimage_arch: x86_64
           - rid: linux-arm64
-            runner: '"ubuntu-24.04-arm"'
+            runner: '["self-hosted","linux-build-arm"]'
             appimage_arch: aarch64
           - rid: osx-arm64
-            runner: '"macos-15"'
+            runner: '["self-hosted","mac-arm-build-roesnip"]'
             swift_target: arm64-apple-macos13.0
           - rid: osx-x64
-            runner: '["self-hosted","macos-build-roesnip"]'
+            runner: '["self-hosted","mac-arm-build-roesnip"]'
             swift_target: x86_64-apple-macos13.0
     steps:
       # Job-scoped NuGet caches (the linux-x64 container keeps its home between jobs): wiped now and at the end.
@@ -435,15 +466,15 @@ jobs:
           echo "$(wc -l < "$RUNNER_TEMP/lock-expected.sorted" | tr -d ' ') lock files present and committed"
           rm -f "$RUNNER_TEMP"/lock-*
 
-      - name: Set up .NET 8
+      - name: Set up .NET 10
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
-          dotnet-version: "8.0.x"
+          dotnet-version: "10.0.x"
 
-      # -f net8.0 builds only the cross-platform TFM, but the implicit restore still evaluates the
-      # project's net8.0-windows* TFM, which trips NETSDK1100 on Linux/macOS ("set EnableWindowsTargeting
+      # -f net10.0 builds only the cross-platform TFM, but the implicit restore still evaluates the
+      # project's net10.0-windows* TFM, which trips NETSDK1100 on Linux/macOS ("set EnableWindowsTargeting
       # to true"). Setting that property lets restore resolve the windows TFM's ref packs without a
-      # Windows host; the actual publish stays net8.0 + the target RID (Platform.Windows is not
+      # Windows host; the actual publish stays net10.0 + the target RID (Platform.Windows is not
       # referenced for a non-win RID). AssemblyName is RoeSnip, so the published binary is <publish>/RoeSnip.
       # Item 17: same PublishReadyToRun/EnableCompressionInSingleFile/SatelliteResourceLanguages
       # trio as the win-x64.pubxml (see that file's comments) - this leg has no pubxml of its own
@@ -452,7 +483,7 @@ jobs:
       # property here means flipping single-file on later doesn't silently reintroduce the idle-RAM
       # regression the win-x64 build already fixed.
       - name: Publish RoeSnip.App (${{ matrix.rid }})
-        run: dotnet publish src/RoeSnip.App -c Release -f net8.0 -r ${{ matrix.rid }} --self-contained -p:EnableWindowsTargeting=true -p:PublishReadyToRun=false -p:EnableCompressionInSingleFile=false -p:SatelliteResourceLanguages=en -p:RestoreLockedMode=true -p:Version=${{ needs.prep.outputs.version }}
+        run: dotnet publish src/RoeSnip.App -c Release -f net10.0 -r ${{ matrix.rid }} --self-contained -p:EnableWindowsTargeting=true -p:PublishReadyToRun=false -p:EnableCompressionInSingleFile=false -p:SatelliteResourceLanguages=en -p:RestoreLockedMode=true -p:Version=${{ needs.prep.outputs.version }}
 
       # JxrEncApp (jxrlib, BSD-2-Clause) writes the HDR original as .jxr on Linux and macOS; it ships
       # as a flat sibling of the RoeSnip executable (JxrExport.LocateEncoder), next to its licence.
@@ -502,7 +533,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends imagemagick file
           VERSION="${{ needs.prep.outputs.version }}"
-          PUBLISH="src/RoeSnip.App/bin/Release/net8.0/${{ matrix.rid }}/publish"
+          PUBLISH="src/RoeSnip.App/bin/Release/net10.0/${{ matrix.rid }}/publish"
           APPDIR="$PWD/AppDir"
           rm -rf "$APPDIR"; mkdir -p "$APPDIR/usr/bin"
           cp -a "$PUBLISH/." "$APPDIR/usr/bin/"
@@ -563,7 +594,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           set -euo pipefail
-          PUBLISH="src/RoeSnip.App/bin/Release/net8.0/${{ matrix.rid }}/publish"
+          PUBLISH="src/RoeSnip.App/bin/Release/net10.0/${{ matrix.rid }}/publish"
           APP="RoeSnip.app"
           rm -rf "$APP" dmgroot; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
           cp -a "$PUBLISH/." "$APP/Contents/MacOS/"
@@ -606,12 +637,31 @@ jobs:
           tar -czf "dist/RoeSnip-${{ matrix.rid }}.app.tar.gz" "$APP"
           tar -tzf "dist/RoeSnip-${{ matrix.rid }}.app.tar.gz" | grep -qx "RoeSnip.app/Contents/MacOS/RoeSnip"
 
-      - name: Upload ${{ matrix.rid }} artifacts
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: xplat-${{ matrix.rid }}
-          path: dist/*
-          if-no-files-found: error
+      # No GitHub artifact: the files go to the artifact store on our LAN (house
+      # docker/artifact-store), the one address there these runners can reach, with an account
+      # that can write under /roesnip only. The store is transport and is not trusted: the sha256
+      # of every file travels as a job output and the release job checks what it fetches.
+      - name: Hand the ${{ matrix.rid }} files to the release job
+        id: lan
+        shell: bash
+        env:
+          LAN_ARTIFACT_URL: ${{ secrets.LAN_ARTIFACT_URL }}
+          LAN_ARTIFACT_TOKEN: ${{ secrets.LAN_ARTIFACT_TOKEN }}
+          RID: ${{ matrix.rid }}
+        run: |
+          set -euo pipefail
+          sha() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+          base="${LAN_ARTIFACT_URL%/}/$GITHUB_RUN_ID/xplat-$RID"
+          list=""
+          for f in dist/*; do
+            [ -f "$f" ] && [ ! -L "$f" ] || { echo "::error::$f is not a regular file"; exit 1; }
+            n="$(basename "$f")"
+            curl --fail --silent --show-error --connect-timeout 10 --retry 3 -u "roesnip:$LAN_ARTIFACT_TOKEN" -T "$f" "$base/$n"
+            list="$list$(sha "$f"):$n,"
+            echo "handed over $n"
+          done
+          [ -n "$list" ] || { echo "::error::nothing in dist/"; exit 1; }
+          echo "files_${RID//-/_}=$list" >> "$GITHUB_OUTPUT"
 
       - name: Remove the per-run NuGet caches
         if: always()
@@ -644,12 +694,6 @@ jobs:
       signed_app_x64: ${{ steps.signed.outputs.signed_app_x64 }}
       signed_app_arm64: ${{ steps.signed.outputs.signed_app_arm64 }}
     steps:
-      - name: Download unsigned Windows exes
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: win*
-          path: winin
-
       # Java x64 (kmsp11 is amd64 only), jsign, kmsp11 and the certificate chain: all sha256
       # pinned, all into a directory deleted first. The chain comes from the dispatch commit
       # over HTTPS (public repo, no token) and is hash-checked, so nothing here needs a checkout.
@@ -710,10 +754,12 @@ jobs:
           New-Item -ItemType Directory -Force signed | Out-Null
           foreach ($n in $expect.Keys) {
             if ($expect[$n] -notmatch '^[0-9a-f]{64}$') { throw "no build sha256 for $n" }
-            $found = @(Get-ChildItem winin -Recurse -File -Filter $n)
-            if ($found.Count -ne 1) { throw "expected exactly one $n, found $($found.Count)" }
+            # The build job's drop folder on this VM: that user can write there, so only a plain file
+            # of exactly this name is taken, and nothing in the folder is deleted from here.
+            $src = Get-Item -LiteralPath (Join-Path (Join-Path $env:WIN_DROP $env:GITHUB_RUN_ID) $n)
+            if ($src.PSIsContainer -or $src.LinkType -or ($src.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "$n in the drop folder is not a plain file" }
             $dest = Join-Path (Resolve-Path signed) $n
-            Copy-Item $found[0].FullName $dest
+            Copy-Item -LiteralPath $src.FullName $dest
             if ((Get-FileHash $dest -Algorithm SHA256).Hash -ne $expect[$n]) { throw "sha256 differs from the build job for $n" }
             & $env:JAVA_EXE "-Djava.io.tmpdir=$(Join-Path $dir 'tmp')" -jar (Join-Path $dir 'jsign.jar') --replace --storetype PKCS11 --keystore (Join-Path $dir 'pkcs11.cfg') `
               --storepass none --alias RoeLite-27 --certfile (Join-Path $dir 'chain.pem') --alg SHA-256 `
@@ -748,12 +794,21 @@ jobs:
             "$h  $($map[$k])"
           }
 
-      - name: Upload signed Windows exes
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: signed-win
-          path: signed/*
-          if-no-files-found: error
+      # To the release job over the LAN store (see build-xplat): it checks the bytes it fetches
+      # against the sha256 outputs above.
+      - name: Hand the signed exes to the release job
+        env:
+          LAN_ARTIFACT_URL: ${{ secrets.LAN_ARTIFACT_URL }}
+          LAN_ARTIFACT_TOKEN: ${{ secrets.LAN_ARTIFACT_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $auth = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("roesnip:$($env:LAN_ARTIFACT_TOKEN)"))
+          $base = "$($env:LAN_ARTIFACT_URL.TrimEnd('/'))/$($env:GITHUB_RUN_ID)/signed-win"
+          foreach ($f in Get-ChildItem signed -File) {
+            Invoke-WebRequest -Method Put -Uri "$base/$($f.Name)" -InFile $f.FullName -Headers @{ Authorization = $auth } | Out-Null
+            "handed over $($f.Name)"
+          }
 
       # The persistent runner keeps nothing: credentials file, tool dir and workspace are removed
       # even when an earlier step failed.
@@ -784,11 +839,44 @@ jobs:
       - name: Start from an empty workspace
         run: rm -rf dist dist-win
 
-      - name: Download cross-platform artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: xplat-*
-          path: dist
+      # Everything arrives over the LAN store. All files are fetched side by side, then each
+      # cross-platform file is checked against the sha256 its build leg published as a job output
+      # (the signed exes are checked two steps down).
+      - name: Fetch the files handed over on the LAN
+        env:
+          LAN_ARTIFACT_URL: ${{ secrets.LAN_ARTIFACT_URL }}
+          LAN_ARTIFACT_TOKEN: ${{ secrets.LAN_ARTIFACT_TOKEN }}
+          FILES_linux_x64: ${{ needs.build-xplat.outputs.files_linux_x64 }}
+          FILES_linux_arm64: ${{ needs.build-xplat.outputs.files_linux_arm64 }}
+          FILES_osx_arm64: ${{ needs.build-xplat.outputs.files_osx_arm64 }}
+          FILES_osx_x64: ${{ needs.build-xplat.outputs.files_osx_x64 }}
+        run: |
+          set -euo pipefail
+          base="${LAN_ARTIFACT_URL%/}/$GITHUB_RUN_ID"
+          pids=()
+          get() {
+            mkdir -p "$(dirname "$2")"
+            curl --fail --silent --show-error --connect-timeout 10 --retry 3 -u "roesnip:$LAN_ARTIFACT_TOKEN" -o "$2" "$base/$1" &
+            pids+=("$!")
+          }
+          : > xplat.sha256
+          for rid in linux_x64 linux_arm64 osx_arm64 osx_x64; do
+            var="FILES_$rid"
+            list="${!var}"
+            [ -n "$list" ] || { echo "::error::no file list from the ${rid//_/-} build"; exit 1; }
+            IFS=, read -ra items <<< "$list"
+            for item in "${items[@]}"; do
+              h="${item%%:*}"; n="${item#*:}"
+              printf '%s' "$h" | grep -Eq '^[0-9a-f]{64}$' || { echo "::error::bad sha256 in the $rid list"; exit 1; }
+              printf '%s' "$n" | grep -Eq '^RoeSnip-[A-Za-z0-9._-]+$' || { echo "::error::bad file name in the $rid list"; exit 1; }
+              get "xplat-${rid//_/-}/$n" "dist/xplat-${rid//_/-}/$n"
+              echo "$h  dist/xplat-${rid//_/-}/$n" >> xplat.sha256
+            done
+          done
+          for n in RoeSnip.exe RoeSnipApp-win-x64.exe RoeSnipApp-win-arm64.exe; do get "signed-win/$n" "dist-win/$n"; done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          sha256sum -c xplat.sha256
+          rm -f xplat.sha256
 
       - name: No Windows binaries from the cross-platform builds
         # Only the signed-win artifact may carry exes; anything else would ship unsigned.
@@ -797,13 +885,7 @@ jobs:
             echo "::error::cross-platform artifacts contain Windows binaries"; exit 1
           fi
 
-      - name: Download signed Windows exes
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: signed-win
-          path: dist-win
-
-      # The artifact store sits between the signer and here: the bytes must be the ones sign-windows hashed.
+      # The LAN store sits between the signer and here: the bytes must be the ones sign-windows hashed.
       - name: Signed exes match the sign job's sha256
         env:
           SIGNED_WIN: ${{ needs.sign-windows.outputs.signed_win }}
@@ -828,9 +910,11 @@ jobs:
             [ -f "dist-win/$1" ] || { echo "::error::missing signed $1"; exit 1; }
             gzip -9 -n -c "dist-win/$1" > "dist-win/$2"
           }
-          gz RoeSnip.exe RoeSnip.exe.gz
-          gz RoeSnipApp-win-x64.exe RoeSnipApp-win-x64.exe.gz
-          gz RoeSnipApp-win-arm64.exe RoeSnipApp-win-arm64.exe.gz
+          # The three run side by side; each wait passes on that gzip's exit status.
+          gz RoeSnip.exe RoeSnip.exe.gz & a=$!
+          gz RoeSnipApp-win-x64.exe RoeSnipApp-win-x64.exe.gz & b=$!
+          gz RoeSnipApp-win-arm64.exe RoeSnipApp-win-arm64.exe.gz & c=$!
+          wait "$a"; wait "$b"; wait "$c"
           find dist dist-win -type f -printf '%p  (%s bytes)\n'
 
       # Exactly the 14 asset names the updaters and README links resolve, as plain files; anything else
@@ -885,6 +969,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prep.outputs.tag }}
         run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+
+      # Only after a publish: a failed run keeps its files so the failed jobs can be run again
+      # (the store drops anything older than a day by itself).
+      - name: Delete this run's files from the LAN store
+        env:
+          LAN_ARTIFACT_URL: ${{ secrets.LAN_ARTIFACT_URL }}
+          LAN_ARTIFACT_TOKEN: ${{ secrets.LAN_ARTIFACT_TOKEN }}
+        run: curl --silent --connect-timeout 5 -u "roesnip:$LAN_ARTIFACT_TOKEN" -X DELETE "${LAN_ARTIFACT_URL%/}/$GITHUB_RUN_ID" > /dev/null || true
 
   # ---------------------------------------------------------------------------
   # 4. Strip the assets of every published release below the newest 3 (notes and tags stay).

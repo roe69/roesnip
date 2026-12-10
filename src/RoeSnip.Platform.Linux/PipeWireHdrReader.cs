@@ -517,7 +517,7 @@ internal sealed unsafe class HdrScreenCastStream : IScreenCastStream
         {
             var scaled = new byte[mw * mh * 8];
             var src = MemoryMarshal.Cast<byte, ulong>(raw);
-            var dst = MemoryMarshal.Cast<byte, ulong>(scaled);
+            var dst = MemoryMarshal.Cast<byte, ulong>(scaled.AsSpan());
             for (int y = 0; y < mh; y++)
             {
                 int sy = Math.Min(h - 1, (int)((long)y * h / mh));
@@ -605,7 +605,7 @@ internal sealed unsafe class HdrScreenCastStream : IScreenCastStream
             if (_rawBuffer is null || _rawBuffer.Length != w * h * 4) _rawBuffer = new byte[w * h * 4];
             if (_owner.Gl.ReadBytes(_target, left, top, w, h, _rawBuffer) is not null) return false;
             var src = MemoryMarshal.Cast<byte, uint>(_rawBuffer);
-            var dst = MemoryMarshal.Cast<byte, uint>(dest);
+            var dst = MemoryMarshal.Cast<byte, uint>(dest.AsSpan());
             static uint Bgra(uint v) => (v & 0xFF00FF00u) | ((v & 0xFFu) << 16) | ((v >> 16) & 0xFFu) | 0xFF000000u;
             if (same)
             {
