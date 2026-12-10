@@ -248,13 +248,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'a NuGet lock file differs from the checked-out commit' }
           "$($expected.Count) lock files present and committed"
 
-      # The VM has the .NET 8 SDK installed machine-wide (setup-dotnet would install to Program
+      # The VM has the .NET 10 SDK installed machine-wide (setup-dotnet would install to Program
       # Files, which this user cannot write).
       - name: Check the .NET SDK
         run: |
           $v = dotnet --version
           "dotnet $v"
-          if ($v -notmatch '^8\.') { throw "expected a .NET 8 SDK, found $v" }
+          if ($v -notmatch '^10\.') { throw "expected a .NET 10 SDK, found $v" }
 
       # RestoreLockedMode on every command: restore must match the committed packages*.lock.json.
       - name: Build solution (Release)
@@ -275,7 +275,7 @@ jobs:
 
       # win-x64.pubxml pins RuntimeIdentifier/SelfContained/PublishSingleFile (ReadyToRun and
       # single-file compression are deliberately OFF - see the pubxml's comments before changing).
-      # Output: src/RoeSnip/bin/Release/net8.0-windows10.0.22621.0/win-x64/publish/RoeSnip.exe.
+      # Output: src/RoeSnip/bin/Release/net10.0-windows10.0.22621.0/win-x64/publish/RoeSnip.exe.
       - name: Publish WPF app (win-x64)
         # -r win-x64 (the profile's own RID) selects packages.win-x64.lock.json for the locked restore.
         run: dotnet publish src/RoeSnip/RoeSnip.csproj -c Release -r win-x64 -p:PublishProfile=win-x64 -p:RestoreLockedMode=true -p:Version=${{ needs.prep.outputs.version }}
@@ -284,23 +284,23 @@ jobs:
       # so its self-updater (AppShell/UpdateManager.cs) can never collide with the WPF app's own
       # "RoeSnip.exe" asset above - see that file's doc comment. win-x64.pubxml pins the same
       # SelfContained/PublishSingleFile/ReadyToRun-off shape as the WPF app's own profile; -f/-r are
-      # passed explicitly because a multi-targeted project (net8.0 + this windows TFM) can't resolve
+      # passed explicitly because a multi-targeted project (net10.0 + this windows TFM) can't resolve
       # which one to publish from the pubxml's own TargetFramework alone (NETSDK1129).
       - name: Publish RoeSnip.App (win-x64)
-        run: dotnet publish src/RoeSnip.App/RoeSnip.App.csproj -c Release -f net8.0-windows10.0.22621.0 -r win-x64 -p:PublishProfile=win-x64 -p:RestoreLockedMode=true -p:Version=${{ needs.prep.outputs.version }}
+        run: dotnet publish src/RoeSnip.App/RoeSnip.App.csproj -c Release -f net10.0-windows10.0.22621.0 -r win-x64 -p:PublishProfile=win-x64 -p:RestoreLockedMode=true -p:Version=${{ needs.prep.outputs.version }}
 
       - name: Rename RoeSnip.App Windows asset
-        run: mv src/RoeSnip.App/bin/Release/net8.0-windows10.0.22621.0/win-x64/publish/RoeSnip.exe src/RoeSnip.App/bin/Release/net8.0-windows10.0.22621.0/win-x64/publish/RoeSnipApp-win-x64.exe
+        run: mv src/RoeSnip.App/bin/Release/net10.0-windows10.0.22621.0/win-x64/publish/RoeSnip.exe src/RoeSnip.App/bin/Release/net10.0-windows10.0.22621.0/win-x64/publish/RoeSnipApp-win-x64.exe
 
       # RoeSnip.App for Windows on ARM: cross-published on the x64 runner (pure managed + system
       # D3D/MF DLLs; SharpHook/SkiaSharp/HarfBuzz ship win-arm64 natives). Same single-file shape.
       - name: Publish RoeSnip.App (win-arm64)
-        run: dotnet publish src/RoeSnip.App/RoeSnip.App.csproj -c Release -f net8.0-windows10.0.22621.0 -r win-arm64 -p:PublishProfile=win-arm64 -p:RestoreLockedMode=true -p:Version=${{ needs.prep.outputs.version }}
+        run: dotnet publish src/RoeSnip.App/RoeSnip.App.csproj -c Release -f net10.0-windows10.0.22621.0 -r win-arm64 -p:PublishProfile=win-arm64 -p:RestoreLockedMode=true -p:Version=${{ needs.prep.outputs.version }}
 
       - name: Rename RoeSnip.App win-arm64 asset
         shell: pwsh
         run: |
-          $out = 'src/RoeSnip.App/bin/Release/net8.0-windows10.0.22621.0/win-arm64/publish'
+          $out = 'src/RoeSnip.App/bin/Release/net10.0-windows10.0.22621.0/win-arm64/publish'
           Move-Item "$out/RoeSnip.exe" "$out/RoeSnipApp-win-arm64.exe"
 
       # No exit file after 20 minutes, or any exit code but 0, fails the job.
@@ -332,9 +332,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $b = 'src/RoeSnip.App/bin/Release/net8.0-windows10.0.22621.0'
+          $b = 'src/RoeSnip.App/bin/Release/net10.0-windows10.0.22621.0'
           $map = [ordered]@{
-            sha_win       = 'src/RoeSnip/bin/Release/net8.0-windows10.0.22621.0/win-x64/publish/RoeSnip.exe'
+            sha_win       = 'src/RoeSnip/bin/Release/net10.0-windows10.0.22621.0/win-x64/publish/RoeSnip.exe'
             sha_app_x64   = "$b/win-x64/publish/RoeSnipApp-win-x64.exe"
             sha_app_arm64 = "$b/win-arm64/publish/RoeSnipApp-win-arm64.exe"
           }
@@ -355,7 +355,7 @@ jobs:
           if ($env:NUGET_CACHE_DIR) { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $env:NUGET_CACHE_DIR }
 
   # ---------------------------------------------------------------------------
-  # 2b. Cross-platform (RoeSnip.App, net8.0): one matrix leg per shippable arch;
+  # 2b. Cross-platform (RoeSnip.App, net10.0): one matrix leg per shippable arch;
   #     the steps branch on runner.os. Linux: .AppImage (self-updates) + .tar.gz of
   #     the publish folder. macOS: unsigned .dmg + RoeSnip-osx-<arch>.app.tar.gz
   #     (the self-update asset). Both osx legs build on our Apple Silicon Mac mini (the
@@ -466,15 +466,15 @@ jobs:
           echo "$(wc -l < "$RUNNER_TEMP/lock-expected.sorted" | tr -d ' ') lock files present and committed"
           rm -f "$RUNNER_TEMP"/lock-*
 
-      - name: Set up .NET 8
+      - name: Set up .NET 10
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
-          dotnet-version: "8.0.x"
+          dotnet-version: "10.0.x"
 
-      # -f net8.0 builds only the cross-platform TFM, but the implicit restore still evaluates the
-      # project's net8.0-windows* TFM, which trips NETSDK1100 on Linux/macOS ("set EnableWindowsTargeting
+      # -f net10.0 builds only the cross-platform TFM, but the implicit restore still evaluates the
+      # project's net10.0-windows* TFM, which trips NETSDK1100 on Linux/macOS ("set EnableWindowsTargeting
       # to true"). Setting that property lets restore resolve the windows TFM's ref packs without a
-      # Windows host; the actual publish stays net8.0 + the target RID (Platform.Windows is not
+      # Windows host; the actual publish stays net10.0 + the target RID (Platform.Windows is not
       # referenced for a non-win RID). AssemblyName is RoeSnip, so the published binary is <publish>/RoeSnip.
       # Item 17: same PublishReadyToRun/EnableCompressionInSingleFile/SatelliteResourceLanguages
       # trio as the win-x64.pubxml (see that file's comments) - this leg has no pubxml of its own
@@ -483,7 +483,7 @@ jobs:
       # property here means flipping single-file on later doesn't silently reintroduce the idle-RAM
       # regression the win-x64 build already fixed.
       - name: Publish RoeSnip.App (${{ matrix.rid }})
-        run: dotnet publish src/RoeSnip.App -c Release -f net8.0 -r ${{ matrix.rid }} --self-contained -p:EnableWindowsTargeting=true -p:PublishReadyToRun=false -p:EnableCompressionInSingleFile=false -p:SatelliteResourceLanguages=en -p:RestoreLockedMode=true -p:Version=${{ needs.prep.outputs.version }}
+        run: dotnet publish src/RoeSnip.App -c Release -f net10.0 -r ${{ matrix.rid }} --self-contained -p:EnableWindowsTargeting=true -p:PublishReadyToRun=false -p:EnableCompressionInSingleFile=false -p:SatelliteResourceLanguages=en -p:RestoreLockedMode=true -p:Version=${{ needs.prep.outputs.version }}
 
       # JxrEncApp (jxrlib, BSD-2-Clause) writes the HDR original as .jxr on Linux and macOS; it ships
       # as a flat sibling of the RoeSnip executable (JxrExport.LocateEncoder), next to its licence.
@@ -533,7 +533,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends imagemagick file
           VERSION="${{ needs.prep.outputs.version }}"
-          PUBLISH="src/RoeSnip.App/bin/Release/net8.0/${{ matrix.rid }}/publish"
+          PUBLISH="src/RoeSnip.App/bin/Release/net10.0/${{ matrix.rid }}/publish"
           APPDIR="$PWD/AppDir"
           rm -rf "$APPDIR"; mkdir -p "$APPDIR/usr/bin"
           cp -a "$PUBLISH/." "$APPDIR/usr/bin/"
@@ -594,7 +594,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           set -euo pipefail
-          PUBLISH="src/RoeSnip.App/bin/Release/net8.0/${{ matrix.rid }}/publish"
+          PUBLISH="src/RoeSnip.App/bin/Release/net10.0/${{ matrix.rid }}/publish"
           APP="RoeSnip.app"
           rm -rf "$APP" dmgroot; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
           cp -a "$PUBLISH/." "$APP/Contents/MacOS/"

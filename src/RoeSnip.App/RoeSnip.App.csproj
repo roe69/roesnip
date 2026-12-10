@@ -9,14 +9,14 @@
          CLI-verb startup (before any Console output for the diag/capture/settings verbs) so
          terminal output still works from a WinExe binary. -->
     <OutputType>Exe</OutputType>
-    <!-- Two TFMs (not a single net8.0): a plain net8.0 project
-         CANNOT reference the net8.0-windows10.0.22621.0 RoeSnip.Platform.Windows project - NuGet
+    <!-- Two TFMs (not a single net10.0): a plain net10.0 project
+         CANNOT reference the net10.0-windows10.0.22621.0 RoeSnip.Platform.Windows project - NuGet
          fails restore with NU1201 (verified 2026-07-07 during WP-X1). The App therefore
          multi-targets: the windows TFM carries the Platform.Windows reference (use
-         `-f net8.0-windows10.0.22621.0` for `dotnet run`/win-x64 publish), the net8.0 TFM is what
+         `-f net10.0-windows10.0.22621.0` for `dotnet run`/win-x64 publish), the net10.0 TFM is what
          osx/linux publishes use. The RID-conditional reference mechanism below is otherwise
          exactly sec 1.7's. -->
-    <TargetFrameworks>net8.0;net8.0-windows10.0.22621.0</TargetFrameworks>
+    <TargetFrameworks>net10.0;net10.0-windows10.0.22621.0</TargetFrameworks>
     <RootNamespace>RoeSnip.App</RootNamespace>
     <AssemblyName>RoeSnip</AssemblyName>
     <!-- Compared against the GitHub Releases tag_name by AppShell/UpdateManager.cs (item 13) -
@@ -55,7 +55,7 @@
        RID-specific publish. A plain "#if WINDOWS"-style guard needs a matching preprocessor
        symbol for this condition, since (unlike Platform.Windows) Platform.MacOS's reference is
        gated on RuntimeIdentifier alone, not TargetFramework, so it can't be distinguished by TFM
-       the way net8.0-windows can. -->
+       the way net10.0-windows can. -->
   <PropertyGroup Condition="'$(RuntimeIdentifier)' == '' Or $(RuntimeIdentifier.StartsWith('osx'))">
     <DefineConstants>$(DefineConstants);MACOS_BACKEND</DefineConstants>
   </PropertyGroup>
@@ -79,9 +79,9 @@
 
   <!-- Sleep/resume invalidation (TrayApp.OnSystemResumed): Microsoft.Win32.SystemEvents is part of
        the WindowsDesktop shared framework the WPF app gets for free, but NOT inbox for this plain
-       net8.0-windows TFM - referenced explicitly, windows TFM only (the subscription is #if WINDOWS
+       net10.0-windows TFM - referenced explicitly, windows TFM only (the subscription is #if WINDOWS
        in TrayApp; Linux/macOS have no power-event seam and degrade to no resume re-warm). -->
-  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0-windows10.0.22621.0'">
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0-windows10.0.22621.0'">
     <PackageReference Include="Microsoft.Win32.SystemEvents" Version="8.0.0" />
   </ItemGroup>
 
@@ -96,7 +96,7 @@
   <!-- Conditional per-OS capture backend: with no
        RID (design-time / plain `dotnet build`) all three are referenced and compiled (a genuine
        cross-platform compile gate on this machine); with a real `-r <rid>` publish exactly one is. -->
-  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0-windows10.0.22621.0' And ('$(RuntimeIdentifier)' == '' Or $(RuntimeIdentifier.StartsWith('win')))">
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0-windows10.0.22621.0' And ('$(RuntimeIdentifier)' == '' Or $(RuntimeIdentifier.StartsWith('win')))">
     <ProjectReference Include="..\RoeSnip.Platform.Windows\RoeSnip.Platform.Windows.csproj" />
   </ItemGroup>
   <ItemGroup Condition="'$(RuntimeIdentifier)' == '' Or $(RuntimeIdentifier.StartsWith('osx'))">

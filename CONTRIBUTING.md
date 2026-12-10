@@ -11,7 +11,7 @@ RoeSnip, see the [README](README.md).
 
 ## Build from source
 
-Needs the .NET 8 SDK. The WPF app (`src/RoeSnip`) needs Windows 10 2004+ to
+Needs the .NET 10 SDK. The WPF app (`src/RoeSnip`) needs Windows 10 2004+ to
 build; the cross-platform app builds on Windows, Linux and macOS.
 
 ```sh
@@ -23,8 +23,8 @@ dotnet publish src/RoeSnip/RoeSnip.csproj -c Release -p:PublishProfile=win-x64
 ```
 
 `src/RoeSnip.App` multi-targets, so publishing it needs `-f`, for example
-`dotnet publish src/RoeSnip.App -c Release -f net8.0 -r linux-x64 --self-contained`
-(`-f net8.0-windows10.0.22621.0` for Windows). Some Core tests that decode PNGs
+`dotnet publish src/RoeSnip.App -c Release -f net10.0 -r linux-x64 --self-contained`
+(`-f net10.0-windows10.0.22621.0` for Windows). Some Core tests that decode PNGs
 fail on a Linux box without libSkiaSharp; [docs/testing.md](docs/testing.md) lists
 the test projects and what needs a person at a real desktop.
 

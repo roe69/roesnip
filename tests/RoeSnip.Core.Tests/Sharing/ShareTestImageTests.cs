@@ -5,7 +5,7 @@ using Xunit;
 namespace RoeSnip.Core.Tests.Sharing;
 
 /// <summary>NEW in the Core port: ShareTestImage was rewritten against SdrImage/PngWriter instead of
-/// System.Drawing (Windows-only since .NET 7, incompatible with Core's portable net8.0 TFM) - pixel-
+/// System.Drawing (Windows-only since .NET 7, incompatible with Core's portable net10.0 TFM) - pixel-
 /// perfect equality with the old GDI+ gradient is not required (see that class' own doc comment),
 /// only "a valid small PNG the provider accepts".</summary>
 public class ShareTestImageTests
