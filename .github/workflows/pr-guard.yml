@@ -16,8 +16,11 @@ name: PR Guard
 #     goes through env and is checked to be numeric.
 # Runs on our own `public-runner` (house docker/github-runner: a container of this repo's own with
 # no secret, no shared volume and no route to our network), never on the build or signing runners
-# (see release.yml), which must not see PR-triggered work. That runner is persistent, so nothing
-# that executes pull request content may ever be added to a job on it.
+# (see release.yml), which must not see PR-triggered work. It runs one job per fresh container,
+# but its registration persists, so nothing that executes pull request content may be added to it.
+# GitHub blocks pull_request_target in public repos unless an Actions policy allows it: the repo
+# policy "PR Guard may use pull_request_target" (Settings > Actions > Policies) allows it, plus
+# workflow_dispatch, for this file only. Rename the file and the policy must follow.
 
 on:
   pull_request_target:
@@ -52,7 +55,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          # Persistent runner, no checkout: work in a fresh directory and leave nothing behind.
+          # No checkout: work in a fresh directory and leave nothing behind.
           work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT; cd "$work"
           number="${EVENT_PR:-$INPUT_PR}"
           case "$number" in ""|*[!0-9]*) echo "::error::not a pull request number"; exit 1 ;; esac
