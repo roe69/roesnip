@@ -8,12 +8,9 @@ namespace RoeSnip.App;
 /// docs/architecture.md) and dispatches WM_HOTKEY to a caller-supplied callback (wired by TrayApp to
 /// <see cref="AppComposition.RunCaptureFlowAsync"/>).
 ///
-/// This class is deliberately prompt-free: the one-time PrintScreen/Snipping-Tool consent flow
-/// (the dialog around <c>HKCU\Control Panel\Keyboard\PrintScreenKeyForSnippingEnabled</c>,
-/// docs/architecture.md) lives in <see cref="TrayApp.ResolvePrintScreenConsent"/>, which owns the settings
-/// and can persist the user's answer. The settings handed to <see cref="Register"/> are expected
-/// to already be consent-resolved - keeping the (modal) prompt out of this class means merely
-/// registering a hotkey can never block the tray app's startup.</summary>
+/// Prompt-free: the silent Snipping Tool PrintScreen takeover
+/// (<c>HKCU\Control Panel\Keyboard\PrintScreenKeyForSnippingEnabled</c>) runs in TrayApp, which
+/// owns the settings, before <see cref="Register"/>.</summary>
 public sealed class HotkeyManager : IDisposable
 {
     private const int HotkeyId = 1;
@@ -38,10 +35,9 @@ public sealed class HotkeyManager : IDisposable
     /// that itself and does not attempt to fake one.</summary>
     public bool IsRegistered => _registered;
 
-    /// <summary>(Re)registers the hotkey from the given (already consent-resolved) settings,
-    /// unregistering any previous registration first. Called once at startup and again by TrayApp
-    /// after SettingsWindow saves a hotkey change - in both cases the caller has run
-    /// TrayApp.ResolvePrintScreenConsent over the settings first.</summary>
+    /// <summary>(Re)registers the hotkey from the given settings, unregistering any previous
+    /// registration first. Called once at startup and again by TrayApp after SettingsWindow saves
+    /// a hotkey change - in both cases after TrayApp.ApplyPrintScreenTakeover.</summary>
     public void Register(RoeSnipSettings settings)
     {
         Unregister();

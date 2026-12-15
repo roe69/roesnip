@@ -48,6 +48,13 @@
                             <Button x:Name="ChangeHotkeyButton" Grid.Column="1" Content="Change..." Click="ChangeHotkeyButton_Click"/>
                         </Grid>
 
+                        <StackPanel Margin="0,10,0,0">
+                            <CheckBox x:Name="TakeOverPrintScreenCheckBox" Content="PrintScreen opens RoeSnip (replaces the system screenshot key)" Margin="0,0,0,4"/>
+                            <TextBlock Text="Unticked, PrintScreen opens Snipping Tool again and RoeSnip uses Ctrl+PrintScreen."
+                                       Margin="20,0,0,0" FontSize="11" TextWrapping="Wrap"
+                                       Foreground="{StaticResource RlTextMutedBrush}"/>
+                        </StackPanel>
+
                         <Border Height="1" Margin="0,12" Background="{StaticResource RlBorderBrush}"/>
 
                         <TextBlock Text="Save directory" Foreground="{StaticResource RlTextPrimaryBrush}" Margin="0,0,0,6"/>

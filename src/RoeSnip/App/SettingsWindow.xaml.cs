@@ -109,6 +109,7 @@ public partial class SettingsWindow : Window
     {
         HotkeyDisplay.Text = DescribeHotkey(_pendingModifiers, _pendingVirtualKey);
         RefreshShortcutDisplays();
+        TakeOverPrintScreenCheckBox.IsChecked = _original.TakeOverSystemPrintScreen;
         SaveDirectoryBox.Text = _original.SaveDirectory;
         AutoSaveHdrCheckBox.IsChecked = _original.AutoSaveHdrCopy;
         CopyOnSelectCheckBox.IsChecked = _original.CopyOnSelect;
@@ -767,6 +768,7 @@ public partial class SettingsWindow : Window
             AutoSaveHdrCopy = AutoSaveHdrCheckBox.IsChecked == true,
             CopyOnSelect = CopyOnSelectCheckBox.IsChecked == true,
             ColorPickerEnabled = ColorPickerCheckBox.IsChecked == true,
+            TakeOverSystemPrintScreen = TakeOverPrintScreenCheckBox.IsChecked != false,
             ToneMapKneeOverride = kneeOverride,
             ToneMapPeakOverride = peakOverride,
             RunAtStartup = runAtStartup,

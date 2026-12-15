@@ -83,7 +83,9 @@ public sealed record RoeSnipSettings
     public bool RunAtStartup { get; init; } = false;
     public bool RunAtStartupDefaulted { get; init; } = false;     // RunAtStartup turned on once by default for the installed copy
     public bool CopyOnSelect { get; init; } = false;              // confirming a selection also performs Copy
-    public bool PrintScreenPromptAnswered { get; init; } = false; // one-time PrtScr/Snipping-Tool consent dialog already answered
+    public bool PrintScreenPromptAnswered { get; init; } = false; // legacy: the old startup consent dialog was answered
+    public bool TakeOverSystemPrintScreen { get; init; } = true;  // Snipping Tool's PrintScreen is switched off (RoeSnip.Core.Settings.SnippingToolTakeover)
+    public string? PrintScreenSnippingBackup { get; init; } = null; // PrintScreenKeyForSnippingEnabled before the takeover ("absent" or the number)
     public bool ColorPickerEnabled { get; init; } = false;        // false => no click-to-pick, no ColorPickerWindow, no loupe colour codes
 
     /// <summary>The overlay's Copy and Upload shortcuts, same MOD_*/virtual-key shape as the

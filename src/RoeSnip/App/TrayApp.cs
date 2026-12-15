@@ -27,8 +27,6 @@ public sealed class TrayApp : ITrayNotifier
     // one can take over (running the exe = the latest build); --signal-capture asks it to snip.
     private const byte SignalCapture = 1;
     private const byte SignalExit = 2;
-    private const string PrintScreenRegistryKeyPath = @"Control Panel\Keyboard";
-    private const string PrintScreenValueName = "PrintScreenKeyForSnippingEnabled";
 
     private NotifyIcon? _notifyIcon;
     private HotkeyManager? _hotkeyManager;
@@ -341,15 +339,11 @@ public sealed class TrayApp : ITrayNotifier
         }
 
         // Cold-start warmup (item 6b, UX round 3): runs on its own background thread so it can
-        // never delay the tray icon/pipe listener above coming up, and never blocks (or is blocked
-        // by) the modal PrintScreen consent dialog below.
+        // never delay the tray icon/pipe listener above coming up.
         StartWarmup();
 
-        // The consent resolution below can show a MODAL MessageBox (first launch on a machine
-        // where Windows intercepts PrtScr for Snipping Tool), so it must come AFTER the NotifyIcon
-        // and pipe listener are live - otherwise an unanswered dialog on an auto-start-at-login app
-        // leaves it with no tray icon and second-instance signals going nowhere until answered.
-        _settings = ResolvePrintScreenConsent(_settings);
+        // Silent takeover of Snipping Tool's PrintScreen before the hotkey is registered.
+        _settings = ApplyPrintScreenTakeover(_settings, previous: null);
         MaybeDefaultRunAtStartup();
 
         _hotkeyManager = new HotkeyManager(() => TriggerCapture());
@@ -503,13 +497,9 @@ public sealed class TrayApp : ITrayNotifier
             _settings,
             updated =>
             {
-                // Same resolved path as startup: if the saved hotkey is bare PrintScreen, run it
-                // through the consent resolution before registering. PrintScreenPromptAnswered will
-                // already be true after the first-ever resolution, so this cannot re-trigger the
-                // prompt then - it only fires the one-time dialog in the edge case where the user
-                // never had bare PrtScr configured before (prompt never applied) and just switched
-                // to it now.
-                _settings = ResolvePrintScreenConsent(updated);
+                // Same path as startup: takeover (or restore on opt-out), then register.
+                var previous = _settings;
+                _settings = ApplyPrintScreenTakeover(updated, previous);
                 _hotkeyManager?.Register(_settings);
             },
             suspendGlobalHotkey: () => _hotkeyManager?.Unregister(),
@@ -621,117 +611,39 @@ public sealed class TrayApp : ITrayNotifier
         }
     }
 
-    /// <summary>The one-time PrintScreen/Snipping-Tool consent flow (docs/architecture.md), applicable only
-    /// when the configured hotkey is bare PrintScreen (no modifiers). On Windows 11 an ABSENT
-    /// <c>HKCU\Control Panel\Keyboard\PrintScreenKeyForSnippingEnabled</c> value means the Snipping
-    /// Tool intercept is ON by default, so only an explicitly-present 0 counts as "no conflict";
-    /// anything else (present nonzero, absent, unparseable) means Windows would swallow the key.
-    /// In that case, unless the user has already answered the prompt once
-    /// (<see cref="RoeSnipSettings.PrintScreenPromptAnswered"/>, persisted), ask via a blocking
-    /// dialog: Yes writes 0 to that registry value (the write happens ONLY as the direct result of
-    /// that interactive click - never unattended; no unit test exercises this path) and keeps bare
-    /// PrtScr; No switches the hotkey to Ctrl+PrintScreen. Either answer is persisted with
-    /// PrintScreenPromptAnswered=true so the dialog truly happens once ever. Any registry or dialog
-    /// failure logs and returns the settings unchanged (fail open on the UX, not silently register
-    /// nothing) without marking the prompt as answered.</summary>
-    private static RoeSnipSettings ResolvePrintScreenConsent(RoeSnipSettings settings)
+    /// <summary>The silent Snipping Tool PrintScreen takeover (owner rule: no startup dialog),
+    /// shared with the Avalonia app through RoeSnip.Core.Settings.SnippingToolTakeover: while the
+    /// hotkey is bare PrintScreen and Settings' takeover box is ticked, Windows'
+    /// PrintScreenKeyForSnippingEnabled is set to 0 (original kept in the settings); unticking puts
+    /// the original back and, when Windows then holds PrintScreen, moves RoeSnip to Ctrl+PrintScreen.
+    /// Never throws; persists what it changed.</summary>
+    private static RoeSnipSettings ApplyPrintScreenTakeover(RoeSnipSettings settings, RoeSnipSettings? previous)
     {
-        if (settings.HotkeyModifiers != 0 || settings.HotkeyVirtualKey != NativeMethods.VK_SNAPSHOT)
-        {
-            return settings; // consent flow only applies to the bare-PrintScreen hotkey
-        }
-
         try
         {
-            bool interceptExplicitlyDisabled;
-            using (var key = Registry.CurrentUser.OpenSubKey(PrintScreenRegistryKeyPath, writable: false))
+            var result = RoeSnip.Core.Settings.SnippingToolTakeover.Apply(
+                settings.TakeOverSystemPrintScreen, previous?.TakeOverSystemPrintScreen,
+                settings.HotkeyModifiers, settings.HotkeyVirtualKey, settings.PrintScreenSnippingBackup,
+                new RoeSnip.Core.Settings.WindowsPrintScreenSnippingValue());
+            if (!result.ChangedFrom(settings.HotkeyModifiers, settings.PrintScreenSnippingBackup))
             {
-                interceptExplicitlyDisabled = key?.GetValue(PrintScreenValueName) switch
-                {
-                    int i => i == 0,
-                    string s when int.TryParse(s, out int parsed) => parsed == 0,
-                    // Missing key/value (or unparseable) - Win11 default is "intercept ON", so
-                    // this must NOT be treated as "no conflict".
-                    _ => false,
-                };
-            }
-
-            if (interceptExplicitlyDisabled)
-            {
-                return settings; // Windows isn't intercepting a bare PrtScr; nothing to do.
-            }
-
-            if (settings.PrintScreenPromptAnswered)
-            {
-                // Asked once before; honor whatever the persisted answer produced (a previous "No"
-                // saved HotkeyModifiers=MOD_CONTROL, a previous "Yes" wrote the registry value -
-                // which the user has since re-enabled if we got here; don't nag again).
                 return settings;
             }
 
-            var result = MessageBox.Show(
-                "Windows is currently set to open Snipping Tool when you press PrintScreen, which " +
-                "would prevent RoeSnip's screenshot hotkey from receiving it.\n\n" +
-                "Disable that Windows setting so PrintScreen triggers RoeSnip directly?\n\n" +
-                "Choosing \"No\" leaves the Windows setting alone and makes RoeSnip use " +
-                "Ctrl+PrintScreen instead.",
-                "RoeSnip - PrintScreen hotkey",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Question);
-
-            RoeSnipSettings updated;
-            if (result == DialogResult.Yes)
-            {
-                try
-                {
-                    using var writableKey = Registry.CurrentUser.OpenSubKey(PrintScreenRegistryKeyPath, writable: true);
-                    writableKey?.SetValue(PrintScreenValueName, 0, RegistryValueKind.DWord);
-
-                    // The shell only reads PrintScreenKeyForSnippingEnabled at logon, so writing
-                    // the value alone leaves it grabbing PrtScr for Snipping Tool for the rest of
-                    // this session. Broadcast WM_SETTINGCHANGE (what the Settings toggle does) so
-                    // it applies immediately and RegisterHotKey below actually receives PrtScr.
-                    NativeMethods.SendMessageTimeout(
-                        NativeMethods.HWND_BROADCAST,
-                        NativeMethods.WM_SETTINGCHANGE,
-                        IntPtr.Zero,
-                        "Control Panel\\Keyboard",
-                        NativeMethods.SMTO_ABORTIFHUNG,
-                        1000,
-                        out _);
-                }
-                catch (Exception ex)
-                {
-                    FileLog.Write(
-                        $"RoeSnip: failed to disable the Snipping Tool PrintScreen intercept: {ex.Message}");
-                }
-                updated = settings with { PrintScreenPromptAnswered = true };
-            }
-            else
-            {
-                updated = settings with
-                {
-                    HotkeyModifiers = NativeMethods.MOD_CONTROL,
-                    PrintScreenPromptAnswered = true,
-                };
-            }
-
+            var updated = settings with { HotkeyModifiers = result.Modifiers, PrintScreenSnippingBackup = result.Backup };
             try
             {
                 SettingsStore.Save(updated);
             }
             catch (Exception ex)
             {
-                FileLog.Write(
-                    $"RoeSnip: failed to persist the PrintScreen consent answer: {ex.Message}");
+                FileLog.Write($"RoeSnip: failed to persist the Snipping Tool takeover: {ex.Message}");
             }
-
             return updated;
         }
         catch (Exception ex)
         {
-            FileLog.Write(
-                $"RoeSnip: PrintScreen consent check failed, keeping PrintScreen-alone: {ex.Message}");
+            FileLog.Write($"RoeSnip: Snipping Tool PrintScreen takeover failed, leaving Windows' setting: {ex.Message}");
             return settings;
         }
     }
