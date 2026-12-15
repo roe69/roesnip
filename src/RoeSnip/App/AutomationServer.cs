@@ -130,7 +130,8 @@ public static class AutomationProtocol
                     : "preset requires \"tier\": one of max|quality|balanced|compact|minimal";
 
             // Loupe zoom (sample radius), the same value the mouse wheel changes; `state` reports
-            // loupeRadius and pointerScale so the pointer-speed tie can be checked without a mouse.
+            // loupeRadius, pointerScale and pointerScaleApplied so the pointer-speed tie can be
+            // checked without a mouse.
             case "zoom":
                 if (!TryGetNumber(request, "radius", out double rawRadius) || rawRadius != Math.Floor(rawRadius))
                 {
@@ -290,7 +291,8 @@ public static class AutomationProtocol
         FpsRangeDto? FpsRange,
         IReadOnlyList<MonitorDto> Monitors,
         int? LoupeRadius = null,
-        double? PointerScale = null);
+        double? PointerScale = null,
+        bool? PointerScaleApplied = null);
 
     /// <summary>Pure DTO-to-JSON step of the `state` response (and the trailing snapshot every
     /// other command's response ends with) - no live app state read here, just serialization, so
@@ -310,6 +312,8 @@ public static class AutomationProtocol
             ["fps"] = state.Fps,
             ["loupeRadius"] = state.LoupeRadius,
             ["pointerScale"] = state.PointerScale is { } scale ? Math.Round(scale, 4) : null,
+            // True when the OS pointer really moves at pointerScale (the hook is installed).
+            ["pointerScaleApplied"] = state.PointerScaleApplied,
         };
 
         obj["fpsRange"] = state.FpsRange is { } fr
@@ -808,7 +812,7 @@ internal sealed class AutomationServer
                 "overlay",
                 sel is { } s ? new AutomationProtocol.SelectionDto(s.Left, s.Top, s.Width, s.Height) : null,
                 null, null, null, null, null, monitors,
-                loupe?.Radius, loupe?.Scale);
+                loupe?.Radius, loupe?.Scale, loupe?.Applied);
         }
 
         return new AutomationProtocol.StateSnapshot("idle", null, null, null, null, null, null, monitors);

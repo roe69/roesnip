@@ -379,8 +379,9 @@ public static class OverlayController
     /// session is active).</summary>
     internal static RectPhysical? GetSelectionForAutomation() => s_activeSession?.GetSelectionForAutomation();
 
-    /// <summary>Loupe radius and the pointer speed factor the hook uses right now, for `state`.</summary>
-    internal static (int Radius, double Scale)? GetLoupeForAutomation() => s_activeSession?.GetLoupeForAutomation();
+    /// <summary>Loupe radius, the pointer speed factor the hook uses right now and whether the hook
+    /// is installed, for `state`.</summary>
+    internal static (int Radius, double Scale, bool Applied)? GetLoupeForAutomation() => s_activeSession?.GetLoupeForAutomation();
 
     /// <summary>`zoom` automation command: same path as the mouse wheel (OverlayWindow.ApplyLoupeRadius).</summary>
     internal static string? SetZoomForAutomation(int radius)
@@ -702,8 +703,8 @@ public static class OverlayController
             }
         }
 
-        internal (int Radius, double Scale)? GetLoupeForAutomation() =>
-            _activeWindow is { } w ? (w.LoupeRadius, CurrentPointerScale()) : null;
+        internal (int Radius, double Scale, bool Applied)? GetLoupeForAutomation() =>
+            _activeWindow is { } w ? (w.LoupeRadius, CurrentPointerScale(), _pointerHook.IsInstalled) : null;
 
         internal string? SetZoomForAutomation(int radius)
         {

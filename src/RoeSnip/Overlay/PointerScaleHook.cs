@@ -72,6 +72,9 @@ internal sealed class PointerScaleHook : IDisposable
         }
     }
 
+    /// <summary>For automation `pointerScaleApplied`: the hook scales every move by the live factor.</summary>
+    public bool IsInstalled => _hookHandle != IntPtr.Zero && _disposed == 0;
+
     private IntPtr HookProc(int nCode, IntPtr wParam, IntPtr lParam)
     {
         if (nCode >= 0 && (int)wParam == WM_MOUSEMOVE && !_inSet)
