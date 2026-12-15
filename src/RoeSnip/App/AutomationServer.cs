@@ -40,7 +40,7 @@ public static class AutomationProtocol
     public static readonly IReadOnlyList<string> KnownCommands = new[]
     {
         "state", "trigger", "select", "record", "preset", "fps", "chrome", "escape", "screenshot",
-        "confirm", "settings", "lastcapture", "tray", "zoom", "toast", "key",
+        "confirm", "settings", "lastcapture", "tray", "zoom", "toast", "key", "palette",
     };
 
     /// <summary>Optional true/false fields of the `key` command.</summary>
@@ -242,6 +242,12 @@ public static class AutomationProtocol
                     }
                 }
                 return null;
+
+            // Opens toolbar swatch "index"'s Replace colour picker, as its right-click menu does.
+            case "palette":
+                return TryGetNumber(request, "index", out double rawIndex) && rawIndex == Math.Floor(rawIndex) && rawIndex >= 0
+                    ? null
+                    : "palette requires a whole-number \"index\" (0 = first swatch)";
 
             case "tray":
                 return TryGetString(request, "action", out string? trayAction) && trayAction is "menu" or "closemenu"
@@ -559,6 +565,7 @@ internal sealed class AutomationServer
                 "bench" => HandleBench(request),
                 "toast" => HandleToast(request),
                 "key" => HandleKey(request),
+                "palette" => HandlePalette(request),
                 _ => AutomationProtocol.BuildError($"unknown command \"{cmd}\""), // unreachable, ValidateArgs already rejected it
             };
         }
@@ -700,6 +707,17 @@ internal sealed class AutomationServer
         return result is not { } r
             ? AutomationProtocol.BuildError("key requires an active overlay session (use trigger first)")
             : AutomationProtocol.SerializeKeyResult(r.Handled, r.Cursor, InvokeOnUi(GetStateSnapshot));
+    }
+
+    private string HandlePalette(JsonObject request)
+    {
+        int index = AutomationProtocol.GetInt(request, "index");
+        string? error = InvokeOnUi<string?>(() => OverlayController.IsSessionActive
+            ? OverlayController.OpenPaletteReplaceForAutomation(index)
+            : "palette requires an active overlay session with a selection");
+        return error is not null
+            ? AutomationProtocol.BuildError(error)
+            : AutomationProtocol.SerializeState(InvokeOnUi(GetStateSnapshot));
     }
 
     private string HandleZoom(JsonObject request)

@@ -1523,6 +1523,22 @@ public partial class OverlayWindow : Window
         return (handled, Cursor is null ? "default" : name.Length == 0 ? "tool" : name);
     }
 
+    /// <summary>`palette` automation command: opens a swatch's Replace colour dialog, as its
+    /// right-click menu does. Posted, since the dialog is modal and would hold the pipe.</summary>
+    internal string? OpenPaletteReplaceForAutomation(int index)
+    {
+        if (_toolbar is not { IsVisible: true })
+        {
+            return "no toolbar on this monitor (select first)";
+        }
+        if (index >= CurrentEffectivePalette().Count)
+        {
+            return $"no palette swatch {index}";
+        }
+        Dispatcher.BeginInvoke(new Action(() => OnPaletteReplaceRequested(index)));
+        return null;
+    }
+
     /// <summary>The single implementation of what each session key means, shared by two callers:
     /// this window's own WPF PreviewKeyDown (used whenever the overlay genuinely has OS focus) and
     /// SessionKeyboardHook's low-level keyboard hook (used unconditionally, since a background tray
