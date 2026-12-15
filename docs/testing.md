@@ -156,6 +156,21 @@ toasts are the shell's tray balloons (same modes; "click" runs the open balloon'
 version; `{"cmd":"toast","mode":"click"}` runs the open toast's click handler (the same one a real
 press runs), which logs `toast clicked`, closes it and opens the release page (`open url (toast click)`).
 
+#### `key`
+
+`{"cmd":"key","key":"A","ctrl":true}` feeds one key press to the active overlay window's own key
+handler (the same code a real key reaches; no OS input is sent). `key` is a key name both apps'
+`Key` enums share (`A`, `Left`, `Right`, `Up`, `Down`, `LeftShift`, `LeftCtrl`, `Escape`, `Enter`,
+`Delete`); optional `ctrl`/`shift`/`alt`/`meta` (true/false) are the held modifiers and `"up":true`
+sends a release instead. The reply is the `state` snapshot plus `handled` (the press was consumed)
+and `cursor` (the overlay cursor afterwards: the toolkit's cursor type name such as `Hand` or
+`Cross`, `tool` for a drawing tool's own cursor). Checks: `trigger`, `select`, then
+`{"cmd":"key","key":"Right","shift":true}` moves `selection.x` by 10, `"ctrl":true` grows `w`
+instead, `{"cmd":"key","key":"A","ctrl":true}` selects the whole monitor. In the Avalonia app
+`{"cmd":"key","key":"LeftShift"}` with the pointer over a placed shape's interior answers
+`"cursor":"Hand"` and the matching `"up":true` puts the previous cursor back; the WPF app reads
+the live keyboard for that cursor, so a fed Shift does not show it there.
+
 #### `trigger`
 
 Opens the capture overlay - the same action as `--signal-capture` / the hotkey / the tray icon's
@@ -621,6 +636,8 @@ reference) - `mode` is `idle`/`overlay` while no recording is active, and `setup
   idle (nothing to select - use `trigger` first).
 - **`escape`** - cancels the open overlay (if any) and returns to `idle`. A no-op
   (`"ok":true`) if already idle.
+- **`key`** - `{"cmd":"key","key":"Left","shift":true}`: one key through the overlay's key
+  handler, same shape and reply as the WPF app's (see `key` above).
 - **`screenshot`** - `{"cmd":"screenshot","path":"C:\\temp\\shot.png","rect":{...}}`. Captures via
   this app's OWN `CaptureService`/`SdrImage`/`PngWriter` pipeline (the same one `--capture` and
   the interactive overlay use), not a raw desktop grab - fully portable, but means an explicit

@@ -412,6 +412,10 @@ public static class OverlayController
     /// <summary>The `bench` automation command (same as the Avalonia app's): null without a session.</summary>
     internal static Task<string>? BenchForAutomation(int ms) => s_activeSession?.BenchForAutomation(ms);
 
+    /// <summary>`key` automation command: feeds one key to the active overlay window's handlers.</summary>
+    internal static (bool Handled, string Cursor)? KeyForAutomation(System.Windows.Input.Key key, System.Windows.Input.ModifierKeys modifiers, bool up) =>
+        s_activeSession?.KeyForAutomation(key, modifiers, up);
+
     /// <summary>Invokes the same OverlayCommand.RecordMp4/RecordGif the toolbar's Record menu
     /// choices raise. See SetSelectionForAutomation's doc comment for why this reads
     /// s_activeSession into a local and branches on it instead of "?." + "??".</summary>
@@ -708,6 +712,9 @@ public static class OverlayController
 
         internal (int Radius, double Scale, bool Applied)? GetLoupeForAutomation() =>
             _activeWindow is { } w ? (w.LoupeRadius, CurrentPointerScale(), _pointerHook.IsInstalled) : null;
+
+        internal (bool Handled, string Cursor)? KeyForAutomation(System.Windows.Input.Key key, System.Windows.Input.ModifierKeys modifiers, bool up) =>
+            _activeWindow?.ProcessKeyForAutomation(key, modifiers, up);
 
         internal string? SetZoomForAutomation(int radius)
         {
