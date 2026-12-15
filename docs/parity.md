@@ -1415,9 +1415,11 @@ because a correct implementation needs live hardware this repo cannot exercise.
   InstantCapture.RequestAsync); the capture then runs from the stream, a declined dialog takes
   no capture. Core LinuxCapturePolicy: the Screenshot portal never runs on GNOME, elsewhere only
   when the screencast is unsupported (no portal / GStreamer / bus).
-- Instant-dim window parking on Wayland: clients cannot position windows, so the parked
-  flash/overlay pool cannot exist there; Linux gets the warmup slice (item 17) only, and
-  full-pool tuning needs a live Linux machine (open item).
+- Instant dim on Linux and macOS comes after the capture read, not at the key press (item 42):
+  a Wayland/X11 screencast records our windows, and scksnap leaves RoeSnip out only once
+  ScreenCaptureKit lists a RoeSnip window, so a dim shown first could land in the screenshot.
+  Windows (WDA) dims at the key press. No window is parked off-screen there (mutter may move it
+  onto a monitor); the dim and overlay windows are pre-built and shown once.
 - Elevated run-at-startup: schtasks/UAC is a Windows concept; the control is hidden on
   Linux/macOS rather than emulated (no root-daemon equivalent is appropriate for a tray app).
 - MP4 and audio degrade to GIF-only with audio toggles disabled on Linux when GStreamer or an
@@ -1446,8 +1448,8 @@ because a correct implementation needs live hardware this repo cannot exercise.
   Clicked, so two clicks inside the system double-click time count, Core
   `Notifications/TrayDoubleClick.cs`, item 41). macOS and Linux capture on a single click: a menu
   bar status item acts on one click, and StatusNotifierItem hosts send Activate per click.
-- ROESNIP_NO_FLASH is meaningful only where the flash architecture exists (Windows after
-  item 18); it stays unimplemented elsewhere.
+- ROESNIP_NO_FLASH=1 turns off the Windows flash and the Linux/macOS dim after the capture read
+  (item 42).
 - Resume-from-sleep re-warm differs per OS (post-sleep resilience pass, see Notes): Windows
   re-provisions WGC; Linux hears logind PrepareForSleep(false) (item 40) and runs one background
   capture only while the screencast is still open (GNOME closes it at lock, and the next capture
@@ -2125,7 +2127,20 @@ because a correct implementation needs live hardware this repo cannot exercise.
   |---|---|---|---|---|
   | Monitor added/removed while running | had (DisplaySettingsChanged, 1 s debounce, forced WGC re-provision, flash + pool rebuild) | added (same event in `AppShell/DisplayChangeWatch.cs`, `WgcCapturer.Prewarm(forceReprovision)`) | added (Avalonia Screens.Changed = XRandR; a Wayland screencast lacking a stream for a monitor is reopened from the token by the next user capture instead of that capture missing it; before: the first capture failed that monitor and reopened for the one after) | added (Screens.Changed refreshes the monitor cache); scksnap had (closes its streams on didChangeScreenParameters, lists displays per request) |
   | Overlay gets the keyboard on a hotkey from a tray process | had (3-tier ForegroundActivator + session WH_KEYBOARD_LL hook with a typing forwarder) | added (tiers 1-2 and the session hook in `Platform.Windows/OverlayForeground.cs`, wired by `Program.RegisterPlatformHooks`, used by `Overlay/OverlayKeyboardFocus.cs`) | had (X11Activation, pager source) | had (Activate; the tray app is activated with the window) |
+  | Screen dims at once on the hotkey | had (flash at the key press, WDA-excluded) | had (same) | added (`Overlay/PostCaptureDimmer.cs`: dim right after the capture read, while the tone map and overlay build run) | added (same as Linux) |
   | Overlay windows built before the hotkey | had (OverlayWindowPool: built, shown off-screen and first-rendered per monitor) | added (`Overlay/OverlayWindowPool.cs`: constructed at idle, `OverlayWindow.Initialize` per session; not shown or rendered ahead) | added (same pool; the window is first mapped by the session, so FullScreen + UTILITY are still set before the first map) | added (same pool) |
+  Linux/macOS dim timing, measured from the owner's GNOME 50 log (489 triggers, 2026-11-30 to
+  2026-12-15, 3 monitors, resident timings): capture p50 30 ms / p90 102 ms, capture-to-overlay
+  (capture + tone map) p50 38 / p90 110, first-overlay-visible p50 111 / p90 187 / p99 258. The
+  gap between the last two (overlay window build + Show) is 74 ms at p50 and 82 at p90 since
+  2026-12-01, the same on warm and cold triggers. A dim after the read can only cover that gap,
+  never the capture itself, so it helps every trigger by up to that much and does nothing for a
+  slow stream wake; the GNOME key path also spends p50 128 ms starting the `capture` process
+  before the resident hears it, which nothing here can cover. Lines: `hotkey-to-dim N ms (after
+  the capture read)`, `dim after capture shown on N monitor(s) in N ms`, against
+  `first-overlay-visible`. A dim lead under a frame or two once the pool shortens the gap means
+  the dim can go (ROESNIP_NO_FLASH=1 to compare). Esc while only the dim is up reaches the app
+  behind it (Windows has a flash-phase Esc hook; on Linux the dim is up for about the gap above).
   The Avalonia pool only pre-pays construction (XAML load, controls, the platform window). WPF's
   park-and-first-render stage is left out: Linux needs the type and FullScreen before the first
   map and mutter may pull a parked window onto a monitor; on Windows it would need the WPF

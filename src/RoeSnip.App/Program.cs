@@ -513,6 +513,7 @@ public static class AppComposition
         // IsCaptureBusy doc comment above) - RecordingOrchestrator.OnEnded is what eventually calls
         // CaptureGate.Exit()/IdleMemoryTrimmer.Schedule() once the whole recording is truly over.
         bool handedOffToRecording = false;
+        bool dimShown = false; // Linux/macOS dim after the capture read (OverlayController.TryShowDimAfterCapture)
 
         bool entered = AppShell.CaptureGate.TryEnter();
         if (!entered && AppShell.CaptureGate.HeldByWarmup)
@@ -633,10 +634,19 @@ public static class AppComposition
                 // HDR monitors is tens of milliseconds of pure compute the dispatcher doesn't
                 // need to eat.
                 var previews = new SdrImage[frames.Count];
-                await Task.Run(() => Parallel.For(0, frames.Count, i =>
+                var toneMapTask = Task.Run(() => Parallel.For(0, frames.Count, i =>
                 {
                     previews[i] = SdrImage.FromCapturedFrame(frames[i], toneMapOpts);
                 }));
+                // Linux/macOS: the dim goes up now that the pixels are read, while the tone map
+                // runs (Windows showed its flash at the trigger). Released in the finally below.
+                var capturedMonitors = new List<MonitorInfo>(frames.Count);
+                foreach (var captured in frames)
+                {
+                    capturedMonitors.Add(captured.Monitor);
+                }
+                dimShown = Overlay.OverlayController.TryShowDimAfterCapture(capturedMonitors);
+                await toneMapTask;
 
                 var monitorsWithPreview = new List<(CapturedFrame Frame, SdrImage Preview)>(frames.Count);
                 for (int i = 0; i < frames.Count; i++)
@@ -758,6 +768,19 @@ public static class AppComposition
         }
         finally
         {
+            if (dimShown)
+            {
+                // Backstop: the session closes the dim once its overlay is up; this covers a flow
+                // that failed between the read and the overlay. ReleaseFlash is UI-thread only.
+                if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+                {
+                    Overlay.OverlayController.ReleaseFlash();
+                }
+                else
+                {
+                    Avalonia.Threading.Dispatcher.UIThread.Post(Overlay.OverlayController.ReleaseFlash);
+                }
+            }
             if (!handedOffToRecording)
             {
                 AppShell.CaptureGate.Exit();

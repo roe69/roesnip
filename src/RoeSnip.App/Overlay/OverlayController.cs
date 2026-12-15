@@ -142,13 +142,19 @@ public static class OverlayController
     /// are no monitors.</summary>
     public static void PrewarmFlash(IReadOnlyList<MonitorInfo> monitors)
     {
-        if (monitors.Count == 0 || !OperatingSystem.IsWindows())
+        if (monitors.Count == 0)
         {
             return;
         }
         if (s_activeSession is not null || FlashDimmer.AnyVisible)
         {
             return; // never recreate windows out from under a live flash/session
+        }
+        if (!OperatingSystem.IsWindows())
+        {
+            try { PostCaptureDimmer.Prepare(monitors); }
+            catch (Exception ex) { FileLog.Write($"RoeSnip: dim window pre-creation failed (non-fatal): {ex.Message}"); }
+            return;
         }
         try
         {
@@ -252,6 +258,39 @@ public static class OverlayController
             // opened a session - capture failed/timed out - with a WON foreground claim): hand it
             // back so the keyboard doesn't look dead until the user clicks another app.
             FlashDimmer.TryRestoreForegroundFromFlash();
+            PostCaptureDimmer.SchedulePrepare(); // its windows are single-use
+        }
+    }
+
+    /// <summary>Linux/macOS counterpart of <see cref="TryShowFlash"/>, called by the capture flow
+    /// once the frames are read (see PostCaptureDimmer for why not earlier). The caller must call
+    /// <see cref="ReleaseFlash"/> once iff this returned true. UI thread only.</summary>
+    public static bool TryShowDimAfterCapture(IReadOnlyList<MonitorInfo> monitors)
+    {
+        if (s_activeSession is not null || !PostCaptureDimmer.Enabled)
+        {
+            return false;
+        }
+        try
+        {
+            if (!PostCaptureDimmer.ShowAll(monitors))
+            {
+                return false;
+            }
+            long trigger = s_responseStartTimestamp;
+            if (trigger != 0)
+            {
+                // Same clock as first-overlay-visible: the dim's lead is the difference.
+                FileLog.Write($"RoeSnip: hotkey-to-dim {System.Diagnostics.Stopwatch.GetElapsedTime(trigger).TotalMilliseconds:0} ms (after the capture read)");
+            }
+            s_flashUsers++;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            FileLog.Write($"RoeSnip: dim after capture failed (non-fatal): {ex.Message}");
+            try { PostCaptureDimmer.HideAll(); } catch { /* best-effort */ }
+            return false;
         }
     }
 
@@ -760,6 +799,7 @@ public static class OverlayController
             if (allShown)
             {
                 FileLog.Write($"RoeSnip: all-overlays-visible {elapsedMs:0} ms");
+                PostCaptureDimmer.HideAllSoon(); // Linux/macOS: a dim on a monitor that got no overlay
             }
 
             string deviceName = window.Monitor.DeviceName;
