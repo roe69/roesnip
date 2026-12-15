@@ -27,6 +27,8 @@ public sealed class TrayApp : ITrayNotifier
     // one can take over (running the exe = the latest build); --signal-capture asks it to snip.
     private const byte SignalCapture = 1;
     private const byte SignalExit = 2;
+    // The `settings` verb. An older resident reads any byte but 2 as capture.
+    private const byte SignalSettings = 3;
 
     private NotifyIcon? _notifyIcon;
     private HotkeyManager? _hotkeyManager;
@@ -95,6 +97,16 @@ public sealed class TrayApp : ITrayNotifier
             return 0;
         }
 
+        // The bare `capture` / `settings` verbs (as in the Avalonia app): the resident does it, or
+        // this process becomes the resident and does it once the tray is up. No takeover.
+        byte verb = args is ["capture"] ? SignalCapture : args is ["settings"] ? SignalSettings : (byte)0;
+        if (verb != 0 && !createdNew)
+        {
+            SignalExistingInstance(verb);
+            mutex.Dispose();
+            return 0;
+        }
+
         if (!createdNew)
         {
             // Ask the running instance to exit, then wait for it to drop the mutex so we can own it.
@@ -117,7 +129,7 @@ public sealed class TrayApp : ITrayNotifier
         using (mutex)
         {
             var app = new TrayApp();
-            return app.RunInstance(automationEnabled);
+            return app.RunInstance(automationEnabled, verb);
         }
     }
 
@@ -155,7 +167,7 @@ public sealed class TrayApp : ITrayNotifier
         }
     }
 
-    private int RunInstance(bool automationEnabled)
+    private int RunInstance(bool automationEnabled, byte initialSignal = 0)
     {
         // Crash-loop guard (hardening item 7), first statement in this method: a bad release that
         // crashes at/near startup must be caught before ANYTHING else here gets a chance to also
@@ -232,6 +244,12 @@ public sealed class TrayApp : ITrayNotifier
                 OpenSettingsForAutomation, CloseSettingsForAutomation,
                 CopyKeptCapture, SaveKeptCapture,
                 ShowTrayMenuForAutomation, CloseTrayMenuForAutomation);
+            AutomationServer.ShowToastHook = (text, mode) =>
+            {
+                if (mode == "whatsnew") ShowWhatsNewBalloon(text);
+                else if (mode == "click") ClickOpenBalloon();
+                else ShowInfoBalloon(text);
+            };
             _automationServer.Start();
         }
 
@@ -299,19 +317,7 @@ public sealed class TrayApp : ITrayNotifier
             && _notifyIcon is not null)
         {
             // Updates install on their own (UpdateCheckFrequency); say so once, after the fact.
-            string version = UpdateManager.CurrentVersionText;
-            DetachActiveBalloonHandler();
-            _activeBalloonClickHandler = (_, _) =>
-            {
-                DetachActiveBalloonHandler();
-                FileLog.Write("RoeSnip: update balloon clicked");
-                RoeSnip.Core.Sharing.UrlLauncher.Open(UpdateManager.ReleasePageUrl(version), "update balloon click");
-            };
-            _notifyIcon.BalloonTipClicked += _activeBalloonClickHandler;
-            _notifyIcon.BalloonTipTitle = "RoeSnip";
-            _notifyIcon.BalloonTipText = $"RoeSnip updated to {version} - click for what's new";
-            _notifyIcon.BalloonTipIcon = ToolTipIcon.Info;
-            _notifyIcon.ShowBalloonTip(RoeSnip.Core.Notifications.ToastDuration.Cap(8000));
+            ShowWhatsNewBalloon(UpdateManager.CurrentVersionText);
         }
         if (healthAction == UpdateManager.HealthCheckAction.ProceedDeferredCleanup)
         {
@@ -355,6 +361,11 @@ public sealed class TrayApp : ITrayNotifier
         // focus, which is the root cause behind rounds 1-3's key/typing complaints. See
         // WpfKeyboardBridge's doc comment.
         Application.AddMessageFilter(new WpfKeyboardBridge());
+
+        if (initialSignal != 0)
+        {
+            _uiThreadMarshal?.BeginInvoke(new Action(() => HandleSignal(initialSignal)));
+        }
 
         Application.Run();
 
@@ -787,6 +798,38 @@ public sealed class TrayApp : ITrayNotifier
 
     /// <summary>A plain informational balloon (no click action). Sets the icon explicitly because
     /// <see cref="ShowError"/> leaves it on Error for whatever balloon comes next.</summary>
+    /// <summary>The post-update balloon; a click opens the release page for <paramref name="version"/>.</summary>
+    private void ShowWhatsNewBalloon(string version)
+    {
+        if (_notifyIcon is null) return;
+
+        DetachActiveBalloonHandler();
+        _activeBalloonClickHandler = (_, _) =>
+        {
+            DetachActiveBalloonHandler();
+            FileLog.Write("RoeSnip: update balloon clicked");
+            RoeSnip.Core.Sharing.UrlLauncher.Open(UpdateManager.ReleasePageUrl(version), "update balloon click");
+        };
+        _notifyIcon.BalloonTipClicked += _activeBalloonClickHandler;
+        _notifyIcon.BalloonTipTitle = "RoeSnip";
+        _notifyIcon.BalloonTipText = $"RoeSnip updated to {version} - click for what's new";
+        _notifyIcon.BalloonTipIcon = ToolTipIcon.Info;
+        _notifyIcon.ShowBalloonTip(RoeSnip.Core.Notifications.ToastDuration.Cap(8000));
+    }
+
+    /// <summary>Automation `toast` mode "click": runs the open balloon's click action, as a real click would.</summary>
+    private void ClickOpenBalloon()
+    {
+        if (_activeBalloonClickHandler is { } click)
+        {
+            click(_notifyIcon, EventArgs.Empty);
+        }
+        else
+        {
+            FileLog.Write("RoeSnip: toast click (automation): no balloon with a click action is open");
+        }
+    }
+
     private void ShowInfoBalloon(string message)
     {
         if (_notifyIcon is null)
@@ -1793,6 +1836,19 @@ public sealed class TrayApp : ITrayNotifier
         }
     }
 
+    /// <summary>UI thread: Settings for <see cref="SignalSettings"/>, else a capture (as before).</summary>
+    private void HandleSignal(byte command)
+    {
+        if (command == SignalSettings)
+        {
+            OpenSettings();
+        }
+        else
+        {
+            TriggerCapture();
+        }
+    }
+
     private async Task ListenForSignalAsync(CancellationToken token)
     {
         while (!token.IsCancellationRequested)
@@ -1813,7 +1869,7 @@ public sealed class TrayApp : ITrayNotifier
                 }
                 else
                 {
-                    _uiThreadMarshal?.BeginInvoke(new Action(TriggerCapture));
+                    _uiThreadMarshal?.BeginInvoke(new Action(() => HandleSignal((byte)command)));
                 }
             }
             catch (OperationCanceledException)

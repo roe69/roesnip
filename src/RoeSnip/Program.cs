@@ -502,7 +502,10 @@ public static class AppComposition
         // the dev-gated automation pipe (App/AutomationServer.cs) alongside the normal tray/hotkey/
         // pipe flow. Pass those through; only a genuinely unrecognized argument is a usage error.
         bool allTrayFlags = args.Length > 0 && args.All(a => a is "--signal-capture" or "--self-update-now" or "--automation");
-        if (args.Length > 0 && !allTrayFlags)
+        // The bare verbs, as in the Avalonia app: ask the resident to capture / open Settings, or
+        // become the resident and do it.
+        bool verb = args.Length == 1 && args[0] is "capture" or "settings";
+        if (args.Length > 0 && !allTrayFlags && !verb)
         {
             PrintUsage();
             return 1;
@@ -907,12 +910,15 @@ public static class AppComposition
     // looking at, so it stays plain Console.Error (no point cluttering roesnip.log with it).
     private static void PrintUsage()
     {
-        Console.Error.WriteLine("Usage: RoeSnip.exe [--diag | --capture [--monitor N] [--out path] [--jxr]]");
+        Console.Error.WriteLine("Usage: RoeSnip.exe [--diag | --capture [--monitor N] [--out path] [--jxr] | capture | settings]");
         Console.Error.WriteLine("  --diag           Print per-monitor diagnostics and exit.");
         Console.Error.WriteLine("  --capture        Capture and save a screenshot without showing any UI.");
         Console.Error.WriteLine("    --monitor N    Capture only monitor N (0-based).");
         Console.Error.WriteLine("    --out path     Output PNG path (default: roesnip_capture_monitorN.png).");
         Console.Error.WriteLine("    --jxr          Also save the untouched HDR original as .jxr.");
+        Console.Error.WriteLine("  capture          Trigger the interactive capture flow in the running instance");
+        Console.Error.WriteLine("                   (or start a resident instance and capture).");
+        Console.Error.WriteLine("  settings         Open the settings window in the running/new instance.");
         Console.Error.WriteLine("  (no arguments)   Launch the tray app.");
     }
 }

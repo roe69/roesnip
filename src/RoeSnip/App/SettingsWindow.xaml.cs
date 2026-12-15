@@ -428,6 +428,15 @@ public partial class SettingsWindow : Window
 
     private void CommitCapturedKey(Key key)
     {
+        if (key == Key.Escape)
+        {
+            // Escape cancels, as for the overlay shortcuts: the binding stays what it was.
+            _capturing = KeyCaptureTarget.None;
+            HotkeyDisplay.Text = DescribeHotkey(_pendingModifiers, _pendingVirtualKey);
+            _resumeGlobalHotkey();
+            return;
+        }
+
         uint modifiers = 0;
         if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) modifiers |= NativeMethods.MOD_CONTROL;
         if (Keyboard.Modifiers.HasFlag(ModifierKeys.Alt)) modifiers |= NativeMethods.MOD_ALT;
