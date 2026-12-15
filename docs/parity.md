@@ -1395,7 +1395,8 @@ because a correct implementation needs live hardware this repo cannot exercise.
   API; overlay windows may appear in re-captures there (Windows gets WDA_EXCLUDEFROMCAPTURE via
   item 02). macOS excludes the parent RoeSnip app in scksnap's SCContentFilter (item 29), from
   the first capture after RoeSnip has a window ScreenCaptureKit lists.
-- Global hotkey on Wayland: compositors forbid global key grabs, so SharpHook stays X11-only.
+- Global hotkey on Wayland: compositors forbid global key grabs, so the XGrabKey hotkey (item 41)
+  stays X11-only.
   AppShell/LinuxGlobalShortcuts.cs: GNOME gets a gsettings custom keybinding `roesnip` running
   `<exe> capture` (silent; skipped when another custom entry uses the key); other desktops use
   the GlobalShortcuts portal (shortcut id `capture`, preferred_trigger from
@@ -1439,10 +1440,12 @@ because a correct implementation needs live hardware this repo cannot exercise.
   window at all, same as FlashDimmer's own parking gap). Non-Windows recordings proceed with no
   visual boundary and no drag-to-move/resize UI; RecordingChrome and the recording pipeline
   itself (GIF-only, per the existing item 19/20 degrade) are unaffected.
-- PrintScreen/Snipping Tool consent, WM_SETTINGCHANGE broadcast, HKCU Run key: Windows-only
-  registry/shell concepts, already correctly gated to Windows.
-- Tray activation: Avalonia's TrayIcon exposes Clicked only (no DoubleClick), so a single
-  click triggers capture where WPF requires a double click. Accepted API-level divergence.
+- WM_SETTINGCHANGE broadcast, HKCU Run key: Windows-only registry/shell concepts, gated to
+  Windows. The system screenshot key takeover itself exists on every OS (item 41).
+- Tray activation: Windows captures on a double-click in both apps (Avalonia's TrayIcon has only
+  Clicked, so two clicks inside the system double-click time count, Core
+  `Notifications/TrayDoubleClick.cs`, item 41). macOS and Linux capture on a single click: a menu
+  bar status item acts on one click, and StatusNotifierItem hosts send Activate per click.
 - ROESNIP_NO_FLASH is meaningful only where the flash architecture exists (Windows after
   item 18); it stays unimplemented elsewhere.
 - Resume-from-sleep capture-stack re-warm (post-sleep resilience pass, see Notes) is
@@ -2044,3 +2047,24 @@ because a correct implementation needs live hardware this repo cannot exercise.
   on once (WPF settings flag `RunAtStartupDefaulted`; WPF keeps its own settings record, so not
   the Core `LinuxRunAtStartupDefaulted` key); with the elevated startup task installed it only sets
   the flag. Log `start at login turned on (default)`.
+- [ ] 41-hotkey-and-screenshot-key-parity (code landed, not built or run on any OS): the capture
+  hotkey, the system screenshot key and the tray click behave alike everywhere.
+  | Gap | WPF | Avalonia Windows | Linux | macOS |
+  |---|---|---|---|---|
+  | Hotkey claims the key (focused app never sees it) | had (RegisterHotKey) | added (RegisterHotKey on its own thread, `Platform.Windows/Win32GlobalHotkey.cs`) | X11 added (XGrabKey with CapsLock/NumLock variants, `Platform.Linux/X11GlobalHotkey.cs`); Wayland had | added (Carbon RegisterEventHotKey, `Platform.MacOS/CarbonGlobalHotkey.cs`) |
+  | Refused registration warns (bare PrintScreen toast) | had | added (the OS refusal now sets IsRegistered false) | X11 added (BadAccess) | added (non-zero status) |
+  | Pressable default hotkey | had (PrintScreen) | had | had | added: Cmd+Shift+2 (`Core/Settings/HotkeyDefaults.cs`); a saved hotkey is kept |
+  | System screenshot key taken over silently, opt-out checkbox, restore on opt-out | added (startup dialog removed, `Core/Settings/SnippingToolTakeover.cs`) | added (same) | GNOME had; KDE added (Spectacle via kglobalaccel, `AppShell/KdeSpectacleTakeover.cs`) | added (Cmd+Shift+3/4/5 off in com.apple.symbolichotkeys, `AppShell/MacScreenshotKeyTakeover.cs`) |
+  | Screen Recording denied: toast opens the privacy pane | n/a | n/a | n/a | added |
+  | Tray icon capture click | had (double) | added (double) | single (convention) | single (convention) |
+  SharpHook no longer runs a hook: it only names keys in Settings. Carbon hotkeys need no
+  Accessibility or Input Monitoring permission, so the macOS hotkey asks for none. Windows: on with
+  a bare PrintScreen hotkey writes PrintScreenKeyForSnippingEnabled=0 and broadcasts
+  WM_SETTINGCHANGE, keeping the original ("absent" or the number) in `PrintScreenSnippingBackup`;
+  off (or the hotkey moving off PrintScreen) writes it back, and when Windows then holds bare
+  PrintScreen the hotkey becomes Ctrl+PrintScreen. KDE works like GNOME: only actions holding the
+  hotkey lose it, originals in `KdeShortcutBackup` (Qt key codes), kglobalaccel `shortcutKeys` /
+  `setForeignShortcutKeys` (Plasma 6) or `shortcut` / `setForeignShortcut` (Plasma 5). macOS: ids
+  28, 30 and 184 get enabled false through `defaults write ... -dict-add`, originals in
+  `MacSymbolicHotkeyBackup` ("" for an absent entry), then `activateSettings -u`. A Mac user who
+  already saved settings keeps the PrintScreen hotkey (F13 on a Mac) until they change it.
