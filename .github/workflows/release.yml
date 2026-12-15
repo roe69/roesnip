@@ -520,6 +520,29 @@ jobs:
           "$PWD/jxrenc-out/JxrEncApp" -i jxr-probe.tif -o jxr-probe.jxr -c 28 -q 1.0
           test -s jxr-probe.jxr
 
+      # MP4 on Linux with no system GStreamer plugins: a pinned GStreamer + OpenH264 + vo-aacenc stack
+      # (LGPL/BSD/Apache, sources and sha256 in the script) shipped as gst/ next to the executable;
+      # the app uses it only when the system stack is incomplete (Platform.Linux/GstStack.cs).
+      # Smoke test: a 1 s H.264 + AAC MP4 through the bundle alone.
+      - name: Build GStreamer bundle (${{ matrix.rid }})
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends ninja-build pkg-config flex bison nasm \
+            libglib2.0-dev libpulse-dev zlib1g-dev xz-utils
+          sh helpers/gstreamer/build.sh "$PWD/gst-out"
+          export GST_PLUGIN_SYSTEM_PATH_1_0="$PWD/gst-out/gst/lib/gstreamer-1.0" GST_PLUGIN_PATH_1_0="" \
+            GST_PLUGIN_SCANNER_1_0="$PWD/gst-out/gst/libexec/gstreamer-1.0/gst-plugin-scanner" \
+            GST_REGISTRY_1_0="$RUNNER_TEMP/gst-smoke-registry.bin"
+          gst-out/tools/gst-launch-1.0 -q mp4mux name=mux faststart=true ! filesink location=gst-smoke.mp4 \
+            videotestsrc num-buffers=30 ! video/x-raw,format=BGRA,width=640,height=480,framerate=30/1 ! videoconvert ! \
+            openh264enc rate-control=bitrate bitrate=2000000 ! h264parse ! queue ! mux. \
+            audiotestsrc num-buffers=50 samplesperbuffer=960 ! audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=2 ! \
+            audioconvert ! voaacenc bitrate=128000 ! queue ! mux.
+          test -s gst-smoke.mp4
+          rm -f gst-smoke.mp4 "$RUNNER_TEMP/gst-smoke-registry.bin"
+
       # ---- Linux: AppImage via the official static appimagetool, plus a tar.gz --------------
       # appimagetool must match the runner arch (aarch64 on ubuntu-24.04-arm); it embeds the
       # runtime for ARCH. roesnip.png sits at the AppDir root: the app copies it from $APPDIR into
@@ -539,6 +562,7 @@ jobs:
           cp -a "$PUBLISH/." "$APPDIR/usr/bin/"
           chmod +x "$APPDIR/usr/bin/RoeSnip"
           cp jxrenc-out/JxrEncApp jxrenc-out/JXRLIB-LICENSE.txt "$APPDIR/usr/bin/"
+          cp -a gst-out/gst "$APPDIR/usr/bin/gst"
           convert "src/RoeSnip/Assets/roesnip.ico[0]" -resize 256x256 "$APPDIR/roesnip.png"
           cat > "$APPDIR/net.roelite.roesnip.desktop" <<EOF
           [Desktop Entry]
@@ -574,6 +598,7 @@ jobs:
           cp -a "$PUBLISH/." tarroot/RoeSnip/
           cp "$APPDIR/roesnip.png" tarroot/RoeSnip/roesnip.png
           cp jxrenc-out/JxrEncApp jxrenc-out/JXRLIB-LICENSE.txt tarroot/RoeSnip/
+          cp -a gst-out/gst tarroot/RoeSnip/gst
           tar -C tarroot -czf "dist/RoeSnip-${{ matrix.rid }}.tar.gz" RoeSnip
 
       # ---- macOS: build the capture helper, wrap in a .app, produce an UNSIGNED .dmg ----------

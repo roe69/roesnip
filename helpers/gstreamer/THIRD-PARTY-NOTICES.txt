@@ -1,0 +1,32 @@
+RoeSnip for Linux - third-party components in the gst/ folder
+==============================================================
+
+RoeSnip records MP4 video and audio on Linux through GStreamer. This folder holds a GStreamer
+stack for systems that do not have a complete one installed. Every file here is an unmodified
+build of the open-source releases listed below, made by helpers/gstreamer/build.sh in the
+RoeSnip source repository (https://github.com/roe69/roesnip), which names each source archive
+with its sha256. The libraries are shared objects loaded at run time: you may replace any of
+them with your own build of the same component.
+
+Component             Version  Licence                     Source
+GStreamer (core)      1.28.10  LGPL-2.1-or-later           https://gstreamer.freedesktop.org/src/gstreamer/gstreamer-1.28.10.tar.xz
+gst-plugins-base      1.28.10  LGPL-2.1-or-later           https://gstreamer.freedesktop.org/src/gst-plugins-base/gst-plugins-base-1.28.10.tar.xz
+gst-plugins-good      1.28.10  LGPL-2.1-or-later           https://gstreamer.freedesktop.org/src/gst-plugins-good/gst-plugins-good-1.28.10.tar.xz
+gst-plugins-bad       1.28.10  LGPL-2.1-or-later           https://gstreamer.freedesktop.org/src/gst-plugins-bad/gst-plugins-bad-1.28.10.tar.xz
+orc                   0.4.44   BSD-2-Clause / BSD-3-Clause https://gstreamer.freedesktop.org/src/orc/orc-0.4.44.tar.xz
+OpenH264              2.7.0    BSD-2-Clause                https://github.com/cisco/openh264 (tag v2.7.0, built from source)
+vo-aacenc             0.1.3    Apache-2.0                  https://downloads.sourceforge.net/project/opencore-amr/vo-aacenc/vo-aacenc-0.1.3.tar.gz
+
+Plugins shipped: coreelements, app, audioconvert, audiomixer, audioresample, audiotestsrc,
+videoconvertscale, videotestsrc (core and base); isomp4, pulseaudio (good); videoparsersbad,
+openh264, voaacenc (bad). Built with Meson 1.12.1.
+
+Licence texts are in licenses/:
+  LGPL-2.1.txt                          GStreamer core, base, good and bad
+  orc-COPYING.txt                       orc
+  openh264-LICENSE.txt                  OpenH264
+  vo-aacenc-LICENSE-Apache-2.0.txt      vo-aacenc
+  vo-aacenc-NOTICE.txt                  vo-aacenc NOTICE file
+
+The source code of the LGPL components is available at the URLs above; on request we will also
+provide it, together with the build script, for at least three years from the release date.

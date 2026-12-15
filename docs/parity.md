@@ -1425,8 +1425,14 @@ because a correct implementation needs live hardware this repo cannot exercise.
   onto a monitor); the dim and overlay windows are pre-built and shown once.
 - Elevated run-at-startup: schtasks/UAC is a Windows concept; the control is hidden on
   Linux/macOS rather than emulated (no root-daemon equivalent is appropriate for a tray app).
-- MP4 and audio degrade to GIF-only with audio toggles disabled on Linux when GStreamer or an
-  H.264 encoder is missing (item 28), and on macOS when `scksnap serve` cannot run (item 29).
+- Linux ships its own GStreamer for MP4 (gst/ next to the executable, `helpers/gstreamer/build.sh`:
+  GStreamer 1.28 core/base/good/bad, OpenH264, vo-aacenc), used only when the system stack lacks
+  a piece the pipelines need or a software H.264 / AAC encoder (`Platform.Linux/GstStack.cs`, one
+  whole stack per process). Windows (Media Foundation) and macOS (scksnap, AVFoundation) encode
+  MP4 with what the OS provides, so only Linux bundles. Still degrades to GIF-only when neither
+  stack loads (glibc older than 2.38 and no system encoder), and on macOS when `scksnap serve`
+  cannot run (item 29). The bundled stack has no pipewiresrc: the Wayland screencast then runs
+  on the own libpipewire readers only.
 - macOS screen-recording indicator: the kept-open snapshot streams (item 29) keep macOS's
   screen-capture indicator on while the tray runs, and macOS 15 may re-ask periodically
   whether scksnap may keep capturing.
@@ -1951,7 +1957,8 @@ because a correct implementation needs live hardware this repo cannot exercise.
   screencast (one share dialog ever; its pixels have no cursor, so the cursor is drawn in from its
   cursor metadata, see 31).
   RecordingCapabilities reports MP4/mic/loopback on Linux only when the
-  GStreamer elements exist. X11 recording uses the polled X11 source with the same encoder.
+  GStreamer elements exist (the bundled stack has them all; mic/system audio still need the
+  system's libpulse). X11 recording uses the polled X11 source with the same encoder.
 - [ ] 29-macos-serve-recording (code landed, not yet built or run on a Mac): `scksnap serve`
   (`helpers/scksnap/Sources/Serve.swift`, length-prefixed protocol on stdin/stdout, mirrored by
   `Platform.MacOS/ScksnapProtocol.cs`) is started once by the first capture (tray warmup) and

@@ -5,7 +5,8 @@ namespace RoeSnip.Platform.Linux;
 
 /// <summary>Minimal GStreamer 1.x P/Invoke surface (libgstreamer-1.0.so.0, libgstapp-1.0.so.0,
 /// libglib-2.0.so.0). Pipelines are built with gst_parse_launch and driven by polling (appsink
-/// pulls, bus pops), so no GLib main loop is needed.</summary>
+/// pulls, bus pops), so no GLib main loop is needed. Which copy of the libraries loads is
+/// <see cref="GstStack"/>'s choice.</summary>
 internal static unsafe class Gst
 {
     private const string LibGst = "libgstreamer-1.0.so.0";
@@ -86,6 +87,7 @@ internal static unsafe class Gst
         lock (s_initGate)
         {
             if (s_available is bool again) return again;
+            GstStack.Select();
             try
             {
                 if (gst_init_check(IntPtr.Zero, IntPtr.Zero, out IntPtr err) == 0)
@@ -96,7 +98,7 @@ internal static unsafe class Gst
                 else
                 {
                     // A missing libgstapp must fail here, not mid-capture.
-                    if (NativeLibrary.TryLoad(LibGstApp, out _))
+                    if (NativeLibrary.TryLoad(GstStack.AppLibrary, out _))
                     {
                         s_available = true;
                     }
@@ -114,11 +116,11 @@ internal static unsafe class Gst
             }
             if (s_available == true)
             {
-                FileLog.Write("RoeSnip: GStreamer initialised");
+                FileLog.Write($"RoeSnip: GStreamer initialised, stack {GstStack.Description}");
             }
             else
             {
-                FileLog.Write($"RoeSnip: GStreamer unavailable ({s_unavailableReason})");
+                FileLog.Write($"RoeSnip: GStreamer unavailable ({s_unavailableReason}), stack {GstStack.Description}");
             }
             return s_available.Value;
         }

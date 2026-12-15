@@ -402,15 +402,20 @@ internal sealed class ScreenCastSession
     private async Task<Live> OpenAsync(bool forceDialog, string? topologySignature)
     {
         var watch = Stopwatch.StartNew();
-        if (!Gst.Available)
+        // Frames come from our own libpipewire readers; the gst pipewiresrc pipeline is only their
+        // last resort (and the bundled GStreamer stack has no pipewiresrc), so either one will do.
+        if (!System.Runtime.InteropServices.NativeLibrary.TryLoad(PipeWireNative.Lib, out _))
         {
-            throw new ScreenCastUnsupportedException("GStreamer unavailable: " + Gst.UnavailableReason);
-        }
-        foreach (var element in new[] { "pipewiresrc", "videoconvert", "appsink" })
-        {
-            if (!Gst.HasElement(element))
+            if (!Gst.Available)
             {
-                throw new ScreenCastUnsupportedException($"GStreamer element '{element}' is not installed");
+                throw new ScreenCastUnsupportedException("GStreamer unavailable: " + Gst.UnavailableReason);
+            }
+            foreach (var element in new[] { "pipewiresrc", "videoconvert", "appsink" })
+            {
+                if (!Gst.HasElement(element))
+                {
+                    throw new ScreenCastUnsupportedException($"GStreamer element '{element}' is not installed");
+                }
             }
         }
 
