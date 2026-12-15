@@ -119,6 +119,8 @@ public class SettingsTests : IDisposable
             RunAtStartup = true,
             CopyOnSelect = true,
             PrintScreenPromptAnswered = true,
+            TakeOverSystemPrintScreen = false,
+            PrintScreenSnippingBackup = "1",
             RecentPickedColors = new List<string> { "#AABBCC", "#112233" },
             ColorFormatShowHex = false,
             ColorFormatShowRgb = true,

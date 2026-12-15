@@ -67,6 +67,10 @@ public partial class ShareResultWindow : Window
         _autoDismissTimer.Tick += (_, _) => { _autoDismissTimer.Stop(); Close(); };
 
         PositionNextToCursor();
+
+        // Kept out of captures: WDA on Windows, hidden around a Linux capture.
+        Opened += (_, _) => AppShell.WindowCaptureExclusion.Apply(this);
+        AppShell.CaptureWindowHider.Track(this);
     }
 
     /// <summary>Uploading state: indeterminate progress + a Cancel button. See the WPF app's

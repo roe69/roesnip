@@ -19,9 +19,9 @@ using WCursor = System.Windows.Input.Cursor;
 using MouseEventArgs = System.Windows.Input.MouseEventArgs;
 
 /// <summary>The "this is being recorded" frame AND the handle for resizing / moving the recorded
-/// region. A thin topmost window whose gray dotted line hugs the region boundary EXACTLY from the
-/// OUTSIDE (the stroke is offset outward by half its own thickness so it touches, but never crosses,
-/// the recorded rect's edge) and whose grab band lets the user reshape or reposition it:
+/// region. A thin topmost window showing the snip overlay's selection frame (Core SelectionFrame:
+/// same colours, dashes and corner brackets) in its band, touching but never crossing the recorded
+/// rect's edge, and whose grab band lets the user reshape or reposition it:
 ///   - Setup (before Start): drag an EDGE or CORNER of the band to RESIZE; hold Shift or Ctrl and
 ///     drag anywhere inside to MOVE. A plain click inside does nothing (passes through).
 ///   - Capturing / Reviewing (a take exists, so the size is locked to the encoder): dragging any
@@ -43,12 +43,13 @@ using MouseEventArgs = System.Windows.Input.MouseEventArgs;
 /// recorded frame; the modifier-held ghost fill sits over the captured rect and is kept
 /// imperceptible rather than capture-excluded (this window is not WDA_EXCLUDEFROMCAPTURE - only
 /// RecordingChrome is). The band's own fill is dropped to alpha 0x01 (not 0) so it stays
-/// hit-testable while reading as visually blank; the only thing the user actually sees is the gray
-/// dotted line drawn at the recorded rect's true edge.</summary>
+/// hit-testable while reading as visually blank; the only thing the user actually sees is the
+/// frame drawn just outside the recorded rect.</summary>
 internal sealed class RegionOutline : Window
 {
-    /// <summary>Physical pixels of grab band around the region (also the resize/move hit zone).</summary>
-    private const int BandPx = 8;
+    /// <summary>Physical pixels of grab band around the region (also the resize/move hit zone and
+    /// the room for the selection frame, Core SelectionFrame.BandPx at the largest monitor scale).</summary>
+    private readonly int _bandPx;
     private const int MinSizePx = 32;
 
     private enum DragKind { None, Move, Left, Right, Top, Bottom, TopLeft, TopRight, BottomLeft, BottomRight }
@@ -78,6 +79,12 @@ internal sealed class RegionOutline : Window
     {
         _unionBounds = MultiMonitorRecording.UnionBounds(monitors);
         _selectionPx = selectionPx;
+        int maxDpi = 96;
+        foreach (var m in monitors)
+        {
+            maxDpi = Math.Max(maxDpi, m.DpiX);
+        }
+        _bandPx = RoeSnip.Core.Overlay.SelectionFrame.BandPx(maxDpi / 96.0);
 
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
@@ -88,7 +95,7 @@ internal sealed class RegionOutline : Window
         ResizeMode = ResizeMode.NoResize;
         Focusable = false;
 
-        _element = new OutlineElement { Selection = selectionPx, ShowInnerTint = true };
+        _element = new OutlineElement { Selection = selectionPx, BandPx = _bandPx, ShowInnerTint = true };
         Content = _element;
     }
 
@@ -153,13 +160,13 @@ internal sealed class RegionOutline : Window
 
     private void MoveWindowToSelection(IntPtr hwnd)
     {
-        int outerW = _selectionPx.Width + BandPx * 2;
-        int outerH = _selectionPx.Height + BandPx * 2;
+        int outerW = _selectionPx.Width + _bandPx * 2;
+        int outerH = _selectionPx.Height + _bandPx * 2;
         // _selectionPx is already virtual-desktop-absolute - no monitor origin to fold in anymore
         // (used to be "b.Left + _selectionPx.Left"; see the class/ctor doc for the migration).
         NativeMethods.SetWindowPos(
             hwnd, NativeMethods.HWND_TOPMOST,
-            _selectionPx.Left - BandPx, _selectionPx.Top - BandPx,
+            _selectionPx.Left - _bandPx, _selectionPx.Top - _bandPx,
             outerW, outerH, NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
     }
 
@@ -234,19 +241,19 @@ internal sealed class RegionOutline : Window
     /// resize (Setup) or move (Capturing); the inner is a modifier-gated move (Setup) or nothing.</summary>
     private DragKind ZoneAt(int screenX, int screenY)
     {
-        int rx = screenX - (_selectionPx.Left - BandPx);
-        int ry = screenY - (_selectionPx.Top - BandPx);
-        int outerW = _selectionPx.Width + BandPx * 2;
-        int outerH = _selectionPx.Height + BandPx * 2;
+        int rx = screenX - (_selectionPx.Left - _bandPx);
+        int ry = screenY - (_selectionPx.Top - _bandPx);
+        int outerW = _selectionPx.Width + _bandPx * 2;
+        int outerH = _selectionPx.Height + _bandPx * 2;
         if (rx < 0 || ry < 0 || rx >= outerW || ry >= outerH)
         {
             return DragKind.None;
         }
 
-        bool nearLeft = rx < BandPx;
-        bool nearRight = rx >= BandPx + _selectionPx.Width;
-        bool nearTop = ry < BandPx;
-        bool nearBottom = ry >= BandPx + _selectionPx.Height;
+        bool nearLeft = rx < _bandPx;
+        bool nearRight = rx >= _bandPx + _selectionPx.Width;
+        bool nearTop = ry < _bandPx;
+        bool nearBottom = ry >= _bandPx + _selectionPx.Height;
         bool onBand = nearLeft || nearRight || nearTop || nearBottom;
 
         if (onBand)
@@ -391,44 +398,22 @@ internal sealed class RegionOutline : Window
     /// <summary>Close, from RecordingSession (UI thread).</summary>
     public void CloseOutline() => Close();
 
-    /// <summary>Draws the gray dotted region-boundary line plus the near-invisible fills that make
-    /// the band - and, in Setup, the inner - hit-testable on this layered window.</summary>
+    /// <summary>Draws the near-invisible fills that make the band - and, while Shift/Ctrl is held,
+    /// the inner - hit-testable on this layered window, plus the snip overlay's selection frame
+    /// (Core SelectionFrame) in the band, outside the recorded pixels.</summary>
     private sealed class OutlineElement : FrameworkElement
     {
-        // "1-2px" dotted line, in physical pixels. A darker shadow dot is drawn 1 physical px
-        // further outward underneath the main gray dot so the line stays legible against both light
-        // and dark backgrounds: the light-gray main dot pops on dark backgrounds, the dark shadow
-        // pops on light ones, and together something is always visible regardless of what is being
-        // recorded. Both are read as ONE line, not a two-tone rope, because the shadow is a faint
-        // low-alpha halo rather than an equal-weight alternating color.
-        private const double DotThicknessPhysicalPx = 1.5;
-        private const double DotShadowOffsetPhysicalPx = 1.0;
+        // Alpha 0x01: hit-testable on a layered window (needs alpha >= 1) but imperceptible, also in
+        // a recording (this window is not capture-excluded).
+        private static readonly Brush s_hitFill = RoeSnip.Overlay.SelectionFrameRenderer.BrushOf(RoeSnip.Core.Overlay.SelectionFrame.HitFillArgb);
+        private static readonly Brush s_innerTint = RoeSnip.Overlay.SelectionFrameRenderer.BrushOf(RoeSnip.Core.Overlay.SelectionFrame.MoveTintArgb);
 
-        private RectPhysical _selection;
-        private bool _showInnerTint;
-        private double _pensScale = -1;
-        private Pen? _dotShadowPen;
-        private Pen? _dotPen;
-
-        // Faint fills (alpha kept low so they read as a subtle highlight, but > 0 so the layered
-        // window hit-tests these pixels - see the class doc).
-        // Alpha 0x01: the fill must stay hit-testable (the layered window's per-pixel-alpha hit
-        // test needs >= 1) but visually imperceptible - the visible boundary marker is the dotted
-        // line below, not this fill (see class doc).
-        private static readonly Brush s_bandFill = Frozen(Color.FromArgb(0x01, 0xFF, 0xFF, 0xFF));
-        private static readonly Brush s_innerTint = Frozen(Color.FromArgb(0x12, 0xFF, 0xFF, 0xFF));
-        // Near-zero alpha (~0.4%) inner fill used while capturing/reviewing: imperceptible in the
-        // recording, but still > 0 so the layered window hit-tests the inner and Shift/Ctrl can
-        // grab it to move the region while recording (see class doc).
-        private static readonly Brush s_innerGhostFill = Frozen(Color.FromArgb(0x01, 0xFF, 0xFF, 0xFF));
-
-        private bool _innerHitTestable;
-
-        public RectPhysical Selection { get => _selection; set => _selection = value; }
-        public bool ShowInnerTint { get => _showInnerTint; set => _showInnerTint = value; }
-        /// <summary>Paint the inner at all (Shift/Ctrl held or a drag live). Off = alpha 0 = the OS
-        /// routes inner clicks straight through to the app being recorded (see class doc).</summary>
-        public bool InnerHitTestable { get => _innerHitTestable; set => _innerHitTestable = value; }
+        public RectPhysical Selection { get; set; }
+        public int BandPx { get; set; }
+        public bool ShowInnerTint { get; set; }
+        /// <summary>Paint the inner at all (Shift/Ctrl held). Off = alpha 0 = the OS routes inner
+        /// clicks straight through to the app being recorded (see class doc).</summary>
+        public bool InnerHitTestable { get; set; }
 
         protected override void OnRender(DrawingContext dc)
         {
@@ -438,68 +423,26 @@ internal sealed class RegionOutline : Window
                 scaleX = target.TransformToDevice.M11;
                 scaleY = target.TransformToDevice.M22;
             }
-            double scale = Math.Max(scaleX, scaleY);
-            double dotThickness = DotThicknessPhysicalPx / scale;
-            if (Math.Abs(scale - _pensScale) > 0.001 || _dotShadowPen is null || _dotPen is null)
-            {
-                _pensScale = scale;
-                // #888C90 - the same neutral gray used by the blur-region affordances elsewhere in
-                // the app, kept as a single tone so the line reads as ONE dotted outline.
-                _dotShadowPen = CreateDottedPen(Color.FromArgb(0xA0, 0x00, 0x00, 0x00), dotThickness);
-                _dotPen = CreateDottedPen(Color.FromArgb(0xFF, 0x88, 0x8C, 0x90), dotThickness);
-            }
 
-            double band = BandPx / scaleX;
-            double innerX = band, innerY = BandPx / scaleY;
-            double innerW = _selection.Width / scaleX, innerH = _selection.Height / scaleY;
-            double outerW = (_selection.Width + BandPx * 2) / scaleX, outerH = (_selection.Height + BandPx * 2) / scaleY;
+            double innerX = BandPx / scaleX, innerY = BandPx / scaleY;
+            double innerW = Selection.Width / scaleX, innerH = Selection.Height / scaleY;
+            double outerW = (Selection.Width + BandPx * 2) / scaleX, outerH = (Selection.Height + BandPx * 2) / scaleY;
 
             // Band ring fill (outer rect minus inner rect), always present so the band hit-tests.
             var full = new RectangleGeometry(new Rect(0, 0, outerW, outerH));
             var hole = new RectangleGeometry(new Rect(innerX, innerY, innerW, innerH));
-            dc.DrawGeometry(s_bandFill, null, new CombinedGeometry(GeometryCombineMode.Exclude, full, hole));
+            dc.DrawGeometry(s_hitFill, null, new CombinedGeometry(GeometryCombineMode.Exclude, full, hole));
 
-            // Inner fill only while Shift/Ctrl is held (or a drag is live): painted, it hit-tests so
-            // the modifier-move works and doubles as "move mode" feedback (setup tint) or stays
-            // imperceptible (capturing ghost fill); unpainted, its alpha-0 pixels are OS-level
-            // click-through so the recorded app stays fully interactive - see the class doc.
-            if (_innerHitTestable)
+            // Inner fill only while Shift/Ctrl is held: painted, it hit-tests so the modifier-move
+            // works (setup tint, or the imperceptible hit fill during a take); unpainted, its alpha-0
+            // pixels are OS-level click-through - see the class doc.
+            if (InnerHitTestable)
             {
-                dc.DrawRectangle(_showInnerTint ? s_innerTint : s_innerGhostFill, null, new Rect(innerX, innerY, innerW, innerH));
+                dc.DrawRectangle(ShowInnerTint ? s_innerTint : s_hitFill, null, new Rect(innerX, innerY, innerW, innerH));
             }
 
-            // Region boundary line: a gray dotted stroke that hugs the recorded rect EXACTLY from the
-            // OUTSIDE. WPF centers a stroke on its path, so the path is pushed outward by half the
-            // pen thickness first - the stroke then runs from (boundary - thickness) to (boundary),
-            // i.e. it touches the true edge and extends only outward, at inset 0, never crossing into
-            // recorded pixels. The shadow dot is drawn first, on a path pushed out by one more
-            // physical pixel, so it forms a faint offset halo just behind the main line rather than
-            // sitting under it (see field doc for why both tones are needed).
-            double half = dotThickness / 2;
-            var lineRect = new Rect(innerX - half, innerY - half, innerW + dotThickness, innerH + dotThickness);
-            double shadowInset = half + (DotShadowOffsetPhysicalPx / scale);
-            var shadowRect = new Rect(
-                innerX - shadowInset, innerY - shadowInset,
-                innerW + shadowInset * 2, innerH + shadowInset * 2);
-            dc.DrawRectangle(null, _dotShadowPen, shadowRect);
-            dc.DrawRectangle(null, _dotPen, lineRect);
-        }
-
-        private static Brush Frozen(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
-
-        // Round caps + a zero-length "dash" draw a filled circle at each dash start, i.e. a row of
-        // round dots rather than a solid or dashed line - the standard WPF dotted-line recipe.
-        private static Pen CreateDottedPen(Color color, double thickness)
-        {
-            var pen = new Pen(new SolidColorBrush(color), thickness)
-            {
-                StartLineCap = PenLineCap.Round,
-                EndLineCap = PenLineCap.Round,
-                DashCap = PenLineCap.Round,
-                DashStyle = new DashStyle(new double[] { 0, 2.2 }, 0),
-            };
-            pen.Freeze();
-            return pen;
+            var local = new RoeSnip.Core.Capture.RectPhysical(BandPx, BandPx, BandPx + Selection.Width, BandPx + Selection.Height);
+            RoeSnip.Overlay.SelectionFrameRenderer.Draw(dc, RoeSnip.Core.Overlay.SelectionFrame.Compute(local, scaleX), scaleX, scaleY);
         }
     }
 

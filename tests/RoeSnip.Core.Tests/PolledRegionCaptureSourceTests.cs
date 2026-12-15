@@ -92,6 +92,51 @@ public class PolledRegionCaptureSourceTests
         source.Stop();
     }
 
+    private sealed class FakePointer : IPointerSpriteSource
+    {
+        public bool Disposed;
+
+        public bool TryRead(out CursorSprite sprite, out int x, out int y)
+        {
+            sprite = new CursorSprite(1, 1, 0, 0, new byte[] { 0, 0, 200, 255 });
+            (x, y) = (12, 3); // virtual desktop px: the monitor starts at (10,0)
+            return true;
+        }
+
+        public void Dispose() => Disposed = true;
+    }
+
+    [Fact]
+    public async Task DrawsTheCursorAtItsPlaceInTheCrop_AndDisposesTheReaderAtStop()
+    {
+        var monitor = Monitor(4, 4) with { BoundsPx = RectPhysical.FromSize(10, 0, 4, 4) };
+        var backend = new FakeCaptureBackend(m => IndexedPixels(m.BoundsPx.Width, m.BoundsPx.Height));
+        var pointer = new FakePointer();
+        using var source = new PolledRegionCaptureSource(backend, monitor, RectPhysical.FromSize(1, 1, 2, 2), targetFps: 200, pointer);
+        source.Start();
+
+        var queued = await ReadOneFrameAsync(source);
+        using (queued.Frame)
+        {
+            // Pointer (12,3) is monitor (2,3), crop (1,2) - outside the 2x2 crop, so nothing drawn...
+            Assert.Equal(5, queued.Frame.Row(0)[0]);
+        }
+        source.Stop();
+        Assert.True(pointer.Disposed);
+
+        var inside = new FakePointer();
+        using var source2 = new PolledRegionCaptureSource(backend, monitor, RectPhysical.FromSize(1, 2, 2, 2), targetFps: 200, inside);
+        source2.Start();
+        var queued2 = await ReadOneFrameAsync(source2);
+        using (queued2.Frame)
+        {
+            // ...and with the crop at (1,2) the pointer lands on crop pixel (1,1).
+            Assert.Equal(200, queued2.Frame.Row(1)[4 + 2]);
+            Assert.Equal(9, queued2.Frame.Row(0)[0]); // source index 2*4+1, untouched
+        }
+        source2.Stop();
+    }
+
     [Fact]
     public async Task Paused_ProducesNoFramesAndDoesNotCallBackend()
     {

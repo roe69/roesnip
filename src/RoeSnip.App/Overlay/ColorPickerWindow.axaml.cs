@@ -76,6 +76,7 @@ public partial class ColorPickerWindow : Window
         // Avalonia window in this app uses (overlay/flash/recording chrome); handles the
         // ROESNIP_DIAG_NOEXCLUDE=1 escape hatch and the non-Windows no-op itself.
         Opened += (_, _) => AppShell.WindowCaptureExclusion.Apply(this);
+        AppShell.CaptureWindowHider.Track(this);
 
         // Esc closes this window (user-reported WPF fix: it previously fell through and could end
         // up cancelling an overlay session instead - see ColorPickerWindow.xaml.cs:81-99). Tunnel

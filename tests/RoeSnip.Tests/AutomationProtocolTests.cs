@@ -493,11 +493,12 @@ public class AutomationProtocolTests
     {
         var state = new AutomationProtocol.StateSnapshot(
             "overlay", null, null, null, null, null, null,
-            new List<AutomationProtocol.MonitorDto>(), 5, 0.3548387);
+            new List<AutomationProtocol.MonitorDto>(), 5, 0.3548387, true);
         string json = AutomationProtocol.SerializeState(state);
 
         Assert.Contains("\"loupeRadius\":5", json);
         Assert.Contains("\"pointerScale\":0.3548", json);
+        Assert.Contains("\"pointerScaleApplied\":true", json);
     }
 
     [Fact]
@@ -509,6 +510,7 @@ public class AutomationProtocolTests
 
         Assert.Contains("\"loupeRadius\":null", json);
         Assert.Contains("\"pointerScale\":null", json);
+        Assert.Contains("\"pointerScaleApplied\":null", json);
     }
 
     // ---------- KnownCommands ----------
@@ -529,8 +531,65 @@ public class AutomationProtocolTests
             new[]
             {
                 "state", "trigger", "select", "record", "preset", "fps", "chrome", "escape", "screenshot",
-                "confirm", "settings", "lastcapture", "tray", "zoom",
+                "confirm", "settings", "lastcapture", "tray", "zoom", "toast", "key", "palette",
             },
             AutomationProtocol.KnownCommands);
+    }
+
+    // Same wire shape as the Avalonia app's toast / bench.
+    [Theory]
+    [InlineData("{\"cmd\":\"toast\",\"mode\":\"click\"}", true)]
+    [InlineData("{\"cmd\":\"toast\",\"mode\":\"whatsnew\",\"text\":\"2.7.8\"}", true)]
+    [InlineData("{\"cmd\":\"toast\",\"text\":\"hi\"}", true)]
+    [InlineData("{\"cmd\":\"toast\",\"mode\":\"whatsnew\"}", false)]
+    [InlineData("{\"cmd\":\"toast\",\"mode\":\"bogus\",\"text\":\"hi\"}", false)]
+    public void ValidateArgs_Toast_Modes(string json, bool valid)
+    {
+        var request = AutomationProtocol.TryParseRequest(json, out _)!;
+        Assert.Equal(valid, AutomationProtocol.ValidateArgs("toast", request) is null);
+    }
+
+    // Same wire shape as the Avalonia app's key command.
+    [Theory]
+    [InlineData("{\"cmd\":\"key\",\"key\":\"A\",\"ctrl\":true}", true)]
+    [InlineData("{\"cmd\":\"key\",\"key\":\"LeftShift\",\"up\":true}", true)]
+    [InlineData("{\"cmd\":\"key\",\"key\":\"Left\",\"shift\":false,\"alt\":false,\"meta\":false}", true)]
+    [InlineData("{\"cmd\":\"key\"}", false)]
+    [InlineData("{\"cmd\":\"key\",\"key\":\" \"}", false)]
+    [InlineData("{\"cmd\":\"key\",\"key\":\"A\",\"ctrl\":\"yes\"}", false)]
+    public void ValidateArgs_Key(string json, bool valid)
+    {
+        var request = AutomationProtocol.TryParseRequest(json, out _)!;
+        Assert.Equal(valid, AutomationProtocol.ValidateArgs("key", request) is null);
+    }
+
+    [Theory]
+    [InlineData("{\"cmd\":\"palette\",\"index\":0}", true)]
+    [InlineData("{\"cmd\":\"palette\",\"index\":9}", true)]
+    [InlineData("{\"cmd\":\"palette\"}", false)]
+    [InlineData("{\"cmd\":\"palette\",\"index\":-1}", false)]
+    [InlineData("{\"cmd\":\"palette\",\"index\":1.5}", false)]
+    public void ValidateArgs_Palette(string json, bool valid)
+    {
+        var request = AutomationProtocol.TryParseRequest(json, out _)!;
+        Assert.Equal(valid, AutomationProtocol.ValidateArgs("palette", request) is null);
+    }
+
+    [Fact]
+    public void SerializeKeyResult_AddsHandledAndCursorToTheState()
+    {
+        var state = new AutomationProtocol.StateSnapshot(
+            "overlay", null, null, null, null, null, null, new List<AutomationProtocol.MonitorDto>());
+        string json = AutomationProtocol.SerializeKeyResult(true, "Hand", state);
+        Assert.Contains("\"mode\":\"overlay\"", json);
+        Assert.Contains("\"handled\":true", json);
+        Assert.Contains("\"cursor\":\"Hand\"", json);
+    }
+
+    [Fact]
+    public void ValidateArgs_Bench_IsKnown()
+    {
+        var request = AutomationProtocol.TryParseRequest("{\"cmd\":\"bench\",\"ms\":500}", out _)!;
+        Assert.Null(AutomationProtocol.ValidateArgs("bench", request));
     }
 }

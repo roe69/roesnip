@@ -102,7 +102,7 @@ public sealed class ScreenCastCapturer : IScreenCapturer
 
         int width = monitor.BoundsPx.Width, height = monitor.BoundsPx.Height;
         var pixels = new byte[width * height * 4];
-        if (!stream.TryCopy(0, 0, width, height, width, height, pixels, out _, out string? sizeNote))
+        if (!stream.TryCopy(0, 0, width, height, width, height, pixels, out _, out _, out string? sizeNote))
         {
             throw new CaptureException($"screencast stream node {geometry.Value.NodeId} frame could not be read");
         }

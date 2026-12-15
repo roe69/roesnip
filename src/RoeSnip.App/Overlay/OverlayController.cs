@@ -57,8 +57,9 @@ public static class OverlayController
 
     internal static RectPhysical? GetSelectionForAutomation() => s_activeSession?.GetSelectionForAutomation();
 
-    /// <summary>Loupe radius and the pointer speed factor the hook uses right now, for `state`.</summary>
-    internal static (int Radius, double Scale)? GetLoupeForAutomation() => s_activeSession?.GetLoupeForAutomation();
+    /// <summary>Loupe radius, the pointer speed factor wanted right now and whether the OS pointer
+    /// moves at it, for `state`.</summary>
+    internal static (int Radius, double Scale, bool Applied)? GetLoupeForAutomation() => s_activeSession?.GetLoupeForAutomation();
 
     /// <summary>`zoom` automation command: same path as the mouse wheel (OverlayWindow.ApplyLoupeRadius).</summary>
     internal static string? SetZoomForAutomation(int radius)
@@ -79,6 +80,17 @@ public static class OverlayController
     }
 
     internal static Task<string>? BenchForAutomation(int ms) => s_activeSession?.BenchForAutomation(ms);
+
+    /// <summary>`key` automation command: feeds one key to the active overlay window's handlers.</summary>
+    internal static (bool Handled, string Cursor)? KeyForAutomation(Avalonia.Input.Key key, Avalonia.Input.KeyModifiers modifiers, bool up) =>
+        s_activeSession?.KeyForAutomation(key, modifiers, up);
+
+    /// <summary>`palette` automation command: opens swatch N's Replace picker on the active window.</summary>
+    internal static string? OpenPaletteReplaceForAutomation(int index)
+    {
+        var session = s_activeSession;
+        return session is null ? "no active overlay session" : session.OpenPaletteReplaceForAutomation(index);
+    }
 
     internal static string? CancelForAutomation()
     {
@@ -130,13 +142,19 @@ public static class OverlayController
     /// are no monitors.</summary>
     public static void PrewarmFlash(IReadOnlyList<MonitorInfo> monitors)
     {
-        if (monitors.Count == 0 || !OperatingSystem.IsWindows())
+        if (monitors.Count == 0)
         {
             return;
         }
         if (s_activeSession is not null || FlashDimmer.AnyVisible)
         {
             return; // never recreate windows out from under a live flash/session
+        }
+        if (!OperatingSystem.IsWindows())
+        {
+            try { PostCaptureDimmer.Prepare(monitors); }
+            catch (Exception ex) { FileLog.Write($"RoeSnip: dim window pre-creation failed (non-fatal): {ex.Message}"); }
+            return;
         }
         try
         {
@@ -240,6 +258,39 @@ public static class OverlayController
             // opened a session - capture failed/timed out - with a WON foreground claim): hand it
             // back so the keyboard doesn't look dead until the user clicks another app.
             FlashDimmer.TryRestoreForegroundFromFlash();
+            PostCaptureDimmer.SchedulePrepare(); // its windows are single-use
+        }
+    }
+
+    /// <summary>Linux/macOS counterpart of <see cref="TryShowFlash"/>, called by the capture flow
+    /// once the frames are read (see PostCaptureDimmer for why not earlier). The caller must call
+    /// <see cref="ReleaseFlash"/> once iff this returned true. UI thread only.</summary>
+    public static bool TryShowDimAfterCapture(IReadOnlyList<MonitorInfo> monitors)
+    {
+        if (s_activeSession is not null || !PostCaptureDimmer.Enabled)
+        {
+            return false;
+        }
+        try
+        {
+            if (!PostCaptureDimmer.ShowAll(monitors))
+            {
+                return false;
+            }
+            long trigger = s_responseStartTimestamp;
+            if (trigger != 0)
+            {
+                // Same clock as first-overlay-visible: the dim's lead is the difference.
+                FileLog.Write($"RoeSnip: hotkey-to-dim {System.Diagnostics.Stopwatch.GetElapsedTime(trigger).TotalMilliseconds:0} ms (after the capture read)");
+            }
+            s_flashUsers++;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            FileLog.Write($"RoeSnip: dim after capture failed (non-fatal): {ex.Message}");
+            try { PostCaptureDimmer.HideAll(); } catch { /* best-effort */ }
+            return false;
         }
     }
 
@@ -371,7 +422,14 @@ public static class OverlayController
             // stall fix - see the doc there): pick mode shares the identical CaptureAll stretch and
             // previously froze the dispatcher the identical way when a post-resume capture stalled.
             var captureService = new CaptureService();
-            var captureTask = Task.Run(() => captureService.CaptureAll());
+            // Linux: the colour picker and toasts leave the screen first (see CaptureWindowHider).
+            var hidden = AppShell.CaptureWindowHider.HideVisible();
+            var captureTask = Task.Run(() =>
+            {
+                hidden?.WaitUntilOffScreen();
+                return captureService.CaptureAll();
+            });
+            if (hidden is not null) _ = captureTask.ContinueWith(_ => hidden.Reshow(), TaskScheduler.Default);
             if (await Task.WhenAny(captureTask, Task.Delay(AppComposition.CaptureDeadline)) != captureTask)
             {
                 FileLog.Write(
@@ -508,6 +566,8 @@ public static class OverlayController
             DisposeFlashEscapeHook();
 
             var monitorBoundsForVdb = new List<RectPhysical>(monitors.Count);
+            var buildWatch = System.Diagnostics.Stopwatch.StartNew();
+            int poolHits = 0;
             foreach (var (frame, preview) in monitors)
             {
                 // OnColorPicked is threaded into EVERY session, not just pick-only ones: a plain
@@ -516,18 +576,34 @@ public static class OverlayController
                 // TriggerColorPick) - pickOnlyMode only changes whether EVERY click (vs. only a
                 // plain, non-drag one) triggers it. Mirrors the WPF app's own OverlayController,
                 // which threads OnColorPicked into every OverlaySession the same way.
-                var window = new OverlayWindow(
-                    frame, preview, settings, OnActivatedByMouse, OnSelectionStarted,
-                    OnSpanningCandidate, FinalizeNewSelectionDrag, OnCommand, ShareToSpecificProvider,
-                    OverlayController.OnColorPicked, pickOnlyMode);
+                OverlayWindow window;
+                if (OverlayWindowPool.TryTake() is { } pooled)
+                {
+                    poolHits++;
+                    window = pooled;
+                    window.Initialize(
+                        frame, preview, settings, OnActivatedByMouse, OnSelectionStarted,
+                        OnSpanningCandidate, FinalizeNewSelectionDrag, OnCommand, ShareToSpecificProvider,
+                        OverlayController.OnColorPicked, pickOnlyMode);
+                }
+                else
+                {
+                    window = new OverlayWindow(
+                        frame, preview, settings, OnActivatedByMouse, OnSelectionStarted,
+                        OnSpanningCandidate, FinalizeNewSelectionDrag, OnCommand, ShareToSpecificProvider,
+                        OverlayController.OnColorPicked, pickOnlyMode);
+                }
                 window.LoupeRadiusChanged += r => SyncLoupeRadius(window, r);
                 _windows.Add(window);
                 monitorBoundsForVdb.Add(frame.Monitor.BoundsPx);
             }
             _virtualDesktopBounds = SpanningSelectionMath.ComputeVirtualDesktopBounds(monitorBoundsForVdb);
+            FileLog.Write($"RoeSnip: overlay windows ready in {buildWatch.ElapsedMilliseconds} ms " +
+                $"(pool {poolHits}/{monitors.Count})");
         }
 
         private IDisposable? _pointerHook;
+        private IDisposable? _sessionKeyHook; // Windows: overlay keys while another app keeps the foreground
 
         /// <summary>Pointer speed factor right now (hook callback: UI thread, no allocation). A window
         /// owning a NewSelection drag wins (the drag may be crossing onto another monitor); otherwise
@@ -556,8 +632,23 @@ public static class OverlayController
             }
         }
 
-        internal (int Radius, double Scale)? GetLoupeForAutomation() =>
-            _activeWindow is { } w ? (w.LoupeRadius, CurrentPointerScale()) : null;
+        internal (int Radius, double Scale, bool Applied)? GetLoupeForAutomation()
+        {
+            if (_activeWindow is not { } w)
+            {
+                return null;
+            }
+            double scale = CurrentPointerScale();
+            // The settings-based backends (Linux) apply a change within ~50 ms plus the write.
+            bool applied = _pointerHook is IPointerScaleStatus status && Math.Abs(status.AppliedFactor - scale) < 1e-3;
+            return (w.LoupeRadius, scale, applied);
+        }
+
+        internal (bool Handled, string Cursor)? KeyForAutomation(Avalonia.Input.Key key, Avalonia.Input.KeyModifiers modifiers, bool up) =>
+            _activeWindow?.ProcessKeyForAutomation(key, modifiers, up);
+
+        internal string? OpenPaletteReplaceForAutomation(int index) =>
+            _activeWindow is { } w ? w.OpenPaletteReplaceForAutomation(index) : "no overlay window";
 
         internal string? SetZoomForAutomation(int radius)
         {
@@ -624,8 +715,8 @@ public static class OverlayController
                 return Task.FromResult<OverlayResult?>(null);
             }
 
-            // Slows the pointer while the loupe is zoomed in (Windows only; null elsewhere). Removed
-            // in Finish(), which every exit path below reaches.
+            // Slows the pointer while the loupe is zoomed in (null when the OS offers no way).
+            // Removed in Finish(), which every exit path below reaches.
             _pointerHook = PointerSensitivityRegistry.Current?.Install(CurrentPointerScale);
 
             // If showing (or activating) one of these windows throws partway through, every window
@@ -650,6 +741,9 @@ public static class OverlayController
                 // flash window. See FlashDimmer.InvalidateForegroundClaim's own doc comment.
                 FlashDimmer.InvalidateForegroundClaim();
                 _activeWindow.ActivateForKeyboard();
+                OverlayKeyboardFocus.Claim(_activeWindow, "session-start");
+                _sessionKeyHook = OverlayKeyboardFocus.InstallSessionKeys(
+                    _windows, () => _activeWindow, _settings, () => _finished);
             }
             catch
             {
@@ -705,6 +799,7 @@ public static class OverlayController
             if (allShown)
             {
                 FileLog.Write($"RoeSnip: all-overlays-visible {elapsedMs:0} ms");
+                PostCaptureDimmer.HideAllSoon(); // Linux/macOS: a dim on a monitor that got no overlay
             }
 
             string deviceName = window.Monitor.DeviceName;
@@ -1062,19 +1157,45 @@ public static class OverlayController
             }
         }
 
-        /// <summary>Record MP4/GIF (item 21) - a single-monitor selection only (spanning/multi-
-        /// monitor recording is a separate, not-yet-ported track - see docs/parity.md item 20's own
-        /// note); a spanning selection surfaces an honest error instead of silently recording just
-        /// one of the contributing monitors. Performs no clipboard/PNG/HDR I/O itself - packages
+        /// <summary>Why a spanning selection cannot record in <paramref name="format"/>, or null.</summary>
+        private string? SpanningRecordRefusal(RoeSnip.Core.Recording.RecordingFormat format) =>
+            _spanningVirtual is not null && format == RoeSnip.Core.Recording.RecordingFormat.Mp4
+                && !RoeSnip.Core.Recording.RecordingCapabilitiesRegistry.ForCurrentPlatform().Mp4AcrossMonitors
+                ? "MP4 across displays is not available on macOS yet. Record a GIF, or select a region on one display."
+                : null;
+
+        /// <summary>Record MP4/GIF (item 21). A spanning selection records as a spanning take (its
+        /// virtual-desktop rect rides on SpanningVirtualSelectionPx), except MP4 where the encoder
+        /// records one display (macOS). Performs no clipboard/PNG/HDR I/O itself - packages
         /// (Monitor, SelectionPx, Format) onto the OverlayResult and closes the overlay normally, same
         /// shape as SaveHdr's own "the actual write happens back in AppComposition" split. The actual
         /// RegionRecorder/encoder pipeline starts back in AppComposition.RunCaptureFlowAsync via the
         /// StartRecording hook.</summary>
         private void Record(RoeSnip.Core.Recording.RecordingFormat format)
         {
-            if (_spanningVirtual is not null)
+            if (SpanningRecordRefusal(format) is { } refusal)
             {
-                _notifier?.ShowError("Recording a multi-monitor selection is not supported yet - select a region on one monitor.");
+                _notifier?.ShowError(refusal);
+                return;
+            }
+
+            if (_spanningVirtual is { } spanRect && _spanningPrimaryWindow is { } primary)
+            {
+                SdrImage spanRendered;
+                try
+                {
+                    spanRendered = RenderSpanningSelection(spanRect);
+                }
+                catch (Exception ex)
+                {
+                    FileLog.Write($"RoeSnip: spanning-selection record render failed: {ex.Message}");
+                    return;
+                }
+                Finish(new OverlayResult(
+                    primary.Monitor, primary.SelectionPx ?? default, spanRendered, primary.Frame,
+                    CopyPerformed: false, SavedPngPath: null, SaveHdrRequested: false,
+                    SpanningVirtualSelectionPx: spanRect,
+                    RecordingRequested: new RecordingRequest(format)));
                 return;
             }
 
@@ -1618,6 +1739,9 @@ public static class OverlayController
             try { _pointerHook?.Dispose(); }
             catch (Exception ex) { FileLog.Write($"RoeSnip: pointer-scale hook removal failed: {ex.Message}"); }
             _pointerHook = null;
+            try { _sessionKeyHook?.Dispose(); }
+            catch (Exception ex) { FileLog.Write($"RoeSnip: session keyboard hook removal failed: {ex.Message}"); }
+            _sessionKeyHook = null;
 
             foreach (var window in _windows)
             {
@@ -1764,9 +1888,9 @@ public static class OverlayController
         /// error instead of that method's own silent no-op).</summary>
         internal string? RecordForAutomation(RoeSnip.Core.Recording.RecordingFormat format)
         {
-            if (_spanningVirtual is not null)
+            if (SpanningRecordRefusal(format) is { } refusal)
             {
-                return "recording a multi-monitor selection is not supported yet";
+                return refusal;
             }
             if (_windows.All(w => w.SelectionPx is null))
             {

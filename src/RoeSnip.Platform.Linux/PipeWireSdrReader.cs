@@ -175,6 +175,10 @@ internal sealed unsafe class ShmScreenCastStream : IScreenCastStream
     public string? DeadReason => _deadReason;
     public bool IsDead => _deadReason is not null;
     public long Sequence => _frames.Sequence;
+    public long PresentedNs => Volatile.Read(ref _presentedNs);
+    private long _presentedNs; // of the frame in _pixels, written under _gate
+    private readonly RoeSnip.Core.Recording.FrameNoteLog _notes = new();
+    public RoeSnip.Core.Recording.FrameNoteLog? Notes => _notes;
 
     internal ShmScreenCastStream(PipeWireSdrReader owner, ScreenCastStreamGeometry geometry)
     {
@@ -285,18 +289,22 @@ internal sealed unsafe class ShmScreenCastStream : IScreenCastStream
                 n._formatOk = true;
             }
             // Header + Cursor meta ride on the first consumer's params, as pipewiresrc asks for them.
+            // VideoDamage tells the recorder which frames changed its region (FrameNoteLog).
             byte[] buffers = SpaPod.ShmBuffersParam();
             byte[] header = SpaPod.MetaParam(SpaPod.MetaHeader, SpaPod.MetaHeaderSize);
             byte[] cursor = SpaPod.CursorMetaParam(384);
+            byte[] damage = SpaPod.MetaParam(SpaDamageMeta.MetaType, SpaDamageMeta.RegionSize * SpaDamageMeta.MaxRegions);
             fixed (byte* bp = buffers)
             fixed (byte* hp = header)
             fixed (byte* cp = cursor)
+            fixed (byte* dp = damage)
             {
-                IntPtr* list = stackalloc IntPtr[3];
+                IntPtr* list = stackalloc IntPtr[4];
                 list[0] = (IntPtr)bp;
                 list[1] = (IntPtr)hp;
                 list[2] = (IntPtr)cp;
-                pw_stream_update_params(n._stream, list, 3);
+                list[3] = (IntPtr)dp;
+                pw_stream_update_params(n._stream, list, 4);
             }
             FileLog.Write($"RoeSnip: 8-bit stream node {n.Geometry.NodeId} negotiated {(f.Format == SpaPod.VideoBGRx ? "BGRx" : "BGRA")} {f.Width}x{f.Height}");
             n.Negotiated.Set();
@@ -317,8 +325,10 @@ internal sealed unsafe class ShmScreenCastStream : IScreenCastStream
             IntPtr last = IntPtr.Zero, b;
             while ((b = pw_stream_dequeue_buffer(n._stream)) != IntPtr.Zero)
             {
+                if (n._notes.Watching) n._notes.Dequeued(SpaFrameClock.HeaderSeq(*(IntPtr*)b));
                 if (n.HasPixels(*(IntPtr*)b))
                 {
+                    n.NoteFrame(*(IntPtr*)b);
                     if (last != IntPtr.Zero) pw_stream_queue_buffer(n._stream, last);
                     last = b;
                 }
@@ -346,6 +356,20 @@ internal sealed unsafe class ShmScreenCastStream : IScreenCastStream
         if (d == null) return false;
         byte* chunk = *(byte**)(d + 32);
         return chunk != null && *(uint*)(chunk + 4) != 0 && (*(int*)(chunk + 12) & 2) == 0; // 2 = corrupted
+    }
+
+    private void NoteFrame(IntPtr spaBuffer)
+    {
+        if (!_notes.Watching) return;
+        long ptsNs = SpaFrameClock.HeaderPts(spaBuffer);
+        if (ptsNs > 0 && ptsNs < Volatile.Read(ref _minPtsNs)) return; // queued before the wake
+        int w, h;
+        lock (_gate)
+        {
+            w = _format.Width;
+            h = _format.Height;
+        }
+        SpaFrameClock.Note(_notes, spaBuffer, ptsNs > 0 ? ptsNs : SpaFrameClock.NowNs(), w, h);
     }
 
     private void Store(IntPtr spaBuffer)
@@ -397,6 +421,7 @@ internal sealed unsafe class ShmScreenCastStream : IScreenCastStream
             }
             _w = w;
             _h = h;
+            Volatile.Write(ref _presentedNs, ptsNs > 0 ? ptsNs : SpaFrameClock.NowNs());
         }
         _frames.Bump();
         _firstSample.Set();
@@ -440,14 +465,16 @@ internal sealed unsafe class ShmScreenCastStream : IScreenCastStream
     /// when the buffer is not the monitor's size. <paramref name="sequence"/> is the frame's own
     /// sequence, read under the lock the frame is written under.</summary>
     public bool TryCopy(int srcLeft, int srcTop, int outWidth, int outHeight,
-        int monitorWidth, int monitorHeight, byte[] dest, out long sequence, out string? sizeNote)
+        int monitorWidth, int monitorHeight, byte[] dest, out long sequence, out long presentedNs, out string? sizeNote)
     {
         sequence = 0;
+        presentedNs = 0;
         sizeNote = null;
         lock (_gate)
         {
             if (_pixels is null || _w <= 0 || _h <= 0) return false;
             sequence = _frames.Sequence;
+            presentedNs = _presentedNs;
             int fw = _w, fh = _h, outStride = outWidth * 4;
             fixed (byte* src = _pixels)
             fixed (byte* dst0 = dest)

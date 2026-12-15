@@ -109,6 +109,7 @@ public partial class SettingsWindow : Window
     {
         HotkeyDisplay.Text = DescribeHotkey(_pendingModifiers, _pendingVirtualKey);
         RefreshShortcutDisplays();
+        TakeOverPrintScreenCheckBox.IsChecked = _original.TakeOverSystemPrintScreen;
         SaveDirectoryBox.Text = _original.SaveDirectory;
         AutoSaveHdrCheckBox.IsChecked = _original.AutoSaveHdrCopy;
         CopyOnSelectCheckBox.IsChecked = _original.CopyOnSelect;
@@ -427,6 +428,15 @@ public partial class SettingsWindow : Window
 
     private void CommitCapturedKey(Key key)
     {
+        if (key == Key.Escape)
+        {
+            // Escape cancels, as for the overlay shortcuts: the binding stays what it was.
+            _capturing = KeyCaptureTarget.None;
+            HotkeyDisplay.Text = DescribeHotkey(_pendingModifiers, _pendingVirtualKey);
+            _resumeGlobalHotkey();
+            return;
+        }
+
         uint modifiers = 0;
         if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) modifiers |= NativeMethods.MOD_CONTROL;
         if (Keyboard.Modifiers.HasFlag(ModifierKeys.Alt)) modifiers |= NativeMethods.MOD_ALT;
@@ -767,6 +777,7 @@ public partial class SettingsWindow : Window
             AutoSaveHdrCopy = AutoSaveHdrCheckBox.IsChecked == true,
             CopyOnSelect = CopyOnSelectCheckBox.IsChecked == true,
             ColorPickerEnabled = ColorPickerCheckBox.IsChecked == true,
+            TakeOverSystemPrintScreen = TakeOverPrintScreenCheckBox.IsChecked != false,
             ToneMapKneeOverride = kneeOverride,
             ToneMapPeakOverride = peakOverride,
             RunAtStartup = runAtStartup,

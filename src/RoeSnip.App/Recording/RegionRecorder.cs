@@ -51,6 +51,9 @@ internal sealed class RegionRecorder : IDisposable
 
     public void Start() => _source.Start();
 
+    /// <summary>See <see cref="IRegionCaptureSource.TryFlushPendingInitialFrame"/> (spanning takes).</summary>
+    public bool TryFlushPendingInitialFrame() => _source.TryFlushPendingInitialFrame();
+
     public void Stop() => _source.Stop();
 
     public void Dispose() => _source.Dispose();

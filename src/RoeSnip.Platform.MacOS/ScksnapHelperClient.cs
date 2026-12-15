@@ -35,7 +35,9 @@ public sealed record ScksnapDisplay(
 /// <summary>One decoded SCKSNAP1 frame. <see cref="FormatCode"/>: 1 = FP16 RGBA
 /// extended-linear-sRGB (macOS EDR convention, 1.0 == SDR white), 2 = BGRA8 sRGB.
 /// <see cref="Source"/>, <see cref="AgeMs"/> and <see cref="Sequence"/> are zero from the one-shot
-/// helper; serve-mode frames say stream (1) or screenshot (2), stream frames carry age and counter.</summary>
+/// helper; serve-mode frames say stream (1) or screenshot (2), stream frames carry age and counter.
+/// Region crops carry <see cref="ChangeSequence"/>: the newest stream frame whose dirty rects touched
+/// the crop (0 = unknown), <see cref="ChangeAgeMs"/> ago.</summary>
 public sealed record ScksnapFrame(
     uint FormatCode,
     int Width,
@@ -49,7 +51,9 @@ public sealed record ScksnapFrame(
     byte[] Pixels,
     uint Source = 0,
     uint AgeMs = 0,
-    ulong Sequence = 0);
+    ulong Sequence = 0,
+    ulong ChangeSequence = 0,
+    uint ChangeAgeMs = 0);
 
 /// <summary>The one-shot <c>scksnap</c> verbs (a process per call): the fallback when
 /// <see cref="ScksnapServer"/> cannot run. The CLI contract, exit codes and the SCKSNAP1 format are

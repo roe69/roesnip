@@ -40,8 +40,11 @@ public static class AutomationProtocol
     public static readonly IReadOnlyList<string> KnownCommands = new[]
     {
         "state", "trigger", "select", "record", "preset", "fps", "chrome", "escape", "screenshot",
-        "confirm", "settings", "lastcapture", "tray", "zoom",
+        "confirm", "settings", "lastcapture", "tray", "zoom", "toast", "key", "palette",
     };
+
+    /// <summary>Optional true/false fields of the `key` command.</summary>
+    public static readonly IReadOnlyList<string> KeyFlags = new[] { "ctrl", "shift", "alt", "meta", "up" };
 
     /// <summary>Parses one line of the wire protocol: must be a JSON object with a non-empty string
     /// "cmd" field (every other field is command-specific and read directly off this same object -
@@ -89,7 +92,20 @@ public static class AutomationProtocol
             case "state":
             case "trigger":
             case "escape":
+            case "bench": // optional "ms" (default 2000): drag-render benchmark, see HandleBench
                 return null;
+
+            // Same wire shape as the Avalonia app. WPF toasts are tray balloons: plain text, the
+            // post-update "whatsnew" balloon (text = version), "click" runs the open balloon's click.
+            case "toast":
+                if (TryGetString(request, "mode", out string? toastMode))
+                {
+                    if (toastMode == "click") return null;
+                    if (toastMode != "whatsnew") return "toast \"mode\" must be whatsnew or click";
+                }
+                return TryGetString(request, "text", out string? toastText) && !string.IsNullOrWhiteSpace(toastText)
+                    ? null
+                    : "toast requires a non-empty \"text\"";
 
             case "select":
                 foreach (string field in SelectFields)
@@ -130,7 +146,8 @@ public static class AutomationProtocol
                     : "preset requires \"tier\": one of max|quality|balanced|compact|minimal";
 
             // Loupe zoom (sample radius), the same value the mouse wheel changes; `state` reports
-            // loupeRadius and pointerScale so the pointer-speed tie can be checked without a mouse.
+            // loupeRadius, pointerScale and pointerScaleApplied so the pointer-speed tie can be
+            // checked without a mouse.
             case "zoom":
                 if (!TryGetNumber(request, "radius", out double rawRadius) || rawRadius != Math.Floor(rawRadius))
                 {
@@ -210,6 +227,28 @@ public static class AutomationProtocol
 
             // Tray-menu visual-QA hook, same purpose and shape as "settings" below: shows the real
             // tray context menu so a `screenshot` can photograph it, with no synthetic mouse input.
+            // One key press (or release with "up") fed to the active overlay window's own key
+            // handlers; "key" is a key name both apps' Key enums share (A, Left, LeftShift, Escape).
+            case "key":
+                if (!TryGetString(request, "key", out string? keyName) || string.IsNullOrWhiteSpace(keyName))
+                {
+                    return "key requires a non-empty \"key\" name (A, Left, LeftShift, Escape...)";
+                }
+                foreach (string flag in KeyFlags)
+                {
+                    if (request[flag] is not null && !(request[flag] is JsonValue fv && fv.TryGetValue(out bool _)))
+                    {
+                        return $"key \"{flag}\" must be true or false";
+                    }
+                }
+                return null;
+
+            // Opens toolbar swatch "index"'s Replace colour picker, as its right-click menu does.
+            case "palette":
+                return TryGetNumber(request, "index", out double rawIndex) && rawIndex == Math.Floor(rawIndex) && rawIndex >= 0
+                    ? null
+                    : "palette requires a whole-number \"index\" (0 = first swatch)";
+
             case "tray":
                 return TryGetString(request, "action", out string? trayAction) && trayAction is "menu" or "closemenu"
                     ? null
@@ -252,6 +291,18 @@ public static class AutomationProtocol
 
     public static int GetInt(JsonObject obj, string field) => (int)obj[field]!.AsValue().GetValue<double>();
 
+    public static bool GetFlag(JsonObject obj, string field) => obj[field] is JsonValue v && v.TryGetValue(out bool b) && b;
+
+    /// <summary>The `key` reply: the state snapshot plus whether the press was consumed and the
+    /// overlay's cursor afterwards.</summary>
+    public static string SerializeKeyResult(bool handled, string cursor, StateSnapshot state)
+    {
+        var obj = JsonNode.Parse(SerializeState(state))!.AsObject();
+        obj["handled"] = handled;
+        obj["cursor"] = cursor;
+        return obj.ToJsonString();
+    }
+
     /// <summary>Shorthand expansion for the CLI client: `--auto state` == `--auto '{"cmd":"state"}'`.
     /// An argument that already looks like a JSON object (starts with '{') is passed through
     /// untouched, so a caller can always fall back to full JSON even for a zero-arg command.</summary>
@@ -290,7 +341,8 @@ public static class AutomationProtocol
         FpsRangeDto? FpsRange,
         IReadOnlyList<MonitorDto> Monitors,
         int? LoupeRadius = null,
-        double? PointerScale = null);
+        double? PointerScale = null,
+        bool? PointerScaleApplied = null);
 
     /// <summary>Pure DTO-to-JSON step of the `state` response (and the trailing snapshot every
     /// other command's response ends with) - no live app state read here, just serialization, so
@@ -310,6 +362,8 @@ public static class AutomationProtocol
             ["fps"] = state.Fps,
             ["loupeRadius"] = state.LoupeRadius,
             ["pointerScale"] = state.PointerScale is { } scale ? Math.Round(scale, 4) : null,
+            // True when the OS pointer really moves at pointerScale (the hook is installed).
+            ["pointerScaleApplied"] = state.PointerScaleApplied,
         };
 
         obj["fpsRange"] = state.FpsRange is { } fr
@@ -508,6 +562,10 @@ internal sealed class AutomationServer
                 "lastcapture" => HandleLastCapture(request),
                 "tray" => HandleTray(request),
                 "zoom" => HandleZoom(request),
+                "bench" => HandleBench(request),
+                "toast" => HandleToast(request),
+                "key" => HandleKey(request),
+                "palette" => HandlePalette(request),
                 _ => AutomationProtocol.BuildError($"unknown command \"{cmd}\""), // unreachable, ValidateArgs already rejected it
             };
         }
@@ -600,6 +658,66 @@ internal sealed class AutomationServer
         // actual continuation scheduling, exactly the "live half" AutomationProtocolTests' own
         // class doc comment says is verified end-to-end against a resident process, not there.
         return AutomationProtocol.SerializeState(PollUntil(s => s.Mode == "setup"));
+    }
+
+    /// <summary>`bench`: animates a live selection drag on the overlay for "ms" (default 2000, max
+    /// 8000) and reports the frames rendered and the worst frame gap.</summary>
+    private string HandleBench(JsonObject request)
+    {
+        int ms = request["ms"] is null ? 2000 : Math.Clamp(AutomationProtocol.GetInt(request, "ms"), 200, 8000);
+        var task = InvokeOnUi(() => OverlayController.BenchForAutomation(ms));
+        if (task is null)
+        {
+            return AutomationProtocol.BuildError("bench requires an active overlay session (use trigger first)");
+        }
+        if (!task.Wait(TimeSpan.FromMilliseconds(ms + 5000)))
+        {
+            return AutomationProtocol.BuildError("bench did not finish (no frames rendered?)");
+        }
+        return new JsonObject { ["ok"] = true, ["bench"] = task.Result }.ToJsonString();
+    }
+
+    /// <summary>Set by TrayApp when the pipe starts: shows a toast (tray balloon) by text and mode.</summary>
+    internal static Action<string, string?>? ShowToastHook;
+
+    private string HandleToast(JsonObject request)
+    {
+        string? text = request["text"] is JsonValue tv && tv.TryGetValue(out string? t) ? t : null;
+        string? mode = request["mode"] is JsonValue mv && mv.TryGetValue(out string? m) ? m : null;
+        if (ShowToastHook is not { } show) return AutomationProtocol.BuildError("toast: no toast host in this build");
+        InvokeOnUi<object?>(() => { show(text ?? "", mode); return null; });
+        return AutomationProtocol.SerializeState(InvokeOnUi(GetStateSnapshot));
+    }
+
+    private string HandleKey(JsonObject request)
+    {
+        string name = (string)request["key"]!;
+        if (int.TryParse(name, out _) || !Enum.TryParse(name, ignoreCase: true, out System.Windows.Input.Key key))
+        {
+            return AutomationProtocol.BuildError($"key: unknown key name \"{name}\"");
+        }
+        var modifiers = System.Windows.Input.ModifierKeys.None;
+        if (AutomationProtocol.GetFlag(request, "ctrl")) modifiers |= System.Windows.Input.ModifierKeys.Control;
+        if (AutomationProtocol.GetFlag(request, "shift")) modifiers |= System.Windows.Input.ModifierKeys.Shift;
+        if (AutomationProtocol.GetFlag(request, "alt")) modifiers |= System.Windows.Input.ModifierKeys.Alt;
+        if (AutomationProtocol.GetFlag(request, "meta")) modifiers |= System.Windows.Input.ModifierKeys.Windows;
+        bool up = AutomationProtocol.GetFlag(request, "up");
+
+        var result = InvokeOnUi(() => OverlayController.KeyForAutomation(key, modifiers, up));
+        return result is not { } r
+            ? AutomationProtocol.BuildError("key requires an active overlay session (use trigger first)")
+            : AutomationProtocol.SerializeKeyResult(r.Handled, r.Cursor, InvokeOnUi(GetStateSnapshot));
+    }
+
+    private string HandlePalette(JsonObject request)
+    {
+        int index = AutomationProtocol.GetInt(request, "index");
+        string? error = InvokeOnUi<string?>(() => OverlayController.IsSessionActive
+            ? OverlayController.OpenPaletteReplaceForAutomation(index)
+            : "palette requires an active overlay session with a selection");
+        return error is not null
+            ? AutomationProtocol.BuildError(error)
+            : AutomationProtocol.SerializeState(InvokeOnUi(GetStateSnapshot));
     }
 
     private string HandleZoom(JsonObject request)
@@ -808,7 +926,7 @@ internal sealed class AutomationServer
                 "overlay",
                 sel is { } s ? new AutomationProtocol.SelectionDto(s.Left, s.Top, s.Width, s.Height) : null,
                 null, null, null, null, null, monitors,
-                loupe?.Radius, loupe?.Scale);
+                loupe?.Radius, loupe?.Scale, loupe?.Applied);
         }
 
         return new AutomationProtocol.StateSnapshot("idle", null, null, null, null, null, null, monitors);

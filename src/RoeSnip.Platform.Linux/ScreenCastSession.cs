@@ -5,6 +5,19 @@ using Tmds.DBus;
 
 namespace RoeSnip.Platform.Linux;
 
+/// <summary>App-facing entry for a monitor change (the session class is internal).</summary>
+public static class ScreenCastMonitorWatch
+{
+    /// <summary>Wayland only; see <see cref="ScreenCastSession.NoteMonitorsChanged"/>.</summary>
+    public static void NoteMonitorsChanged()
+    {
+        if (ScreenCastSession.IsWaylandSession)
+        {
+            ScreenCastSession.Snapshot.NoteMonitorsChanged();
+        }
+    }
+}
+
 /// <summary>A kept-open org.freedesktop.portal.ScreenCast session (MONITOR sources, multiple,
 /// persist_mode=2) with one GStreamer pipeline per shared monitor. One per process:
 /// <see cref="Snapshot"/> (cursor not in the pixels: cursor_mode METADATA when offered, read by
@@ -48,6 +61,7 @@ internal sealed class ScreenCastSession
     private long _lastOpenStartTick;
     private bool _forceDialogNext;
     private bool _dialogAttemptedForTopology;
+    private string? _staleTopology; // monitors changed and the live session lacks one: reopen on the next user capture
     private readonly bool _needsPermission;
     private bool _dialogRequested;     // Settings' "Allow instant capture" was pressed this process
     private int _notAllowedLogged;
@@ -174,6 +188,16 @@ internal sealed class ScreenCastSession
             {
                 DropLiveLocked("a node stopped sending frames");
             }
+            // A monitor came or went while the resident ran: a user's capture reopens from the token
+            // first, so it is not the one that misses the new monitor. Never from a background
+            // capture: a restore that no longer matches can show the share dialog.
+            if (_staleTopology is { } topology && _live is { IsDead: false } && !CaptureContext.IsBackground
+                && HasSavedToken && Environment.TickCount64 - _lastOpenStartTick >= ReopenMinIntervalMs)
+            {
+                _staleTopology = null;
+                DropLiveLocked("monitor topology changed");
+                _opening = StartOpenLocked(topology);
+            }
             if (_live is { IsDead: false } live) { reason = ""; return live; }
             if (_live is not null) DropLiveLocked("a stream died");
             if (_unsupportedReason is not null) { reason = _unsupportedReason; return null; }
@@ -244,6 +268,36 @@ internal sealed class ScreenCastSession
                 (_forceDialogNext ? " with the share dialog" : " with the saved token"));
             DropLiveLocked("monitor topology changed");
             _opening = StartOpenLocked(monitorsSignature);
+        }
+    }
+
+    /// <summary>The App's display watch saw monitors change (XRandR via XWayland). If the live
+    /// session has no stream for one of them, the next user capture reopens it from the token
+    /// before reading (see <see cref="Acquire"/>); nothing reopens from here.</summary>
+    public void NoteMonitorsChanged()
+    {
+        var monitors = X11Capturer.EnumerateMonitorsViaRandR();
+        string sig = MonitorsSignature(monitors);
+        lock (_gate)
+        {
+            if (_live is not { IsDead: false } live)
+            {
+                FileLog.Write($"RoeSnip: screencast {_purpose}: monitors changed, no live session (the next open uses them)");
+                return;
+            }
+            if (live.TopologySignature == sig)
+            {
+                return;
+            }
+            int unmapped = monitors.Count(m => live.StreamFor(m, monitors) is null);
+            if (unmapped == 0)
+            {
+                FileLog.Write($"RoeSnip: screencast {_purpose}: monitors changed, every monitor still has a stream");
+                return;
+            }
+            _staleTopology = sig;
+            FileLog.Write($"RoeSnip: screencast {_purpose}: monitors changed, {unmapped} monitor(s) without a stream; " +
+                "the next capture reopens the session from the token");
         }
     }
 
@@ -685,6 +739,12 @@ internal sealed class ScreenCastSession
                 ArmIdleTimer();
                 return baseline;
             }
+        }
+
+        /// <summary>True while the node is streaming (its newest frame follows the screen).</summary>
+        public bool IsAwake(uint nodeId)
+        {
+            lock (_activityGate) return _activity.IsActive(nodeId);
         }
 
         /// <summary>Stops and starts every stream of an awake node again, so the compositor re-enables it and

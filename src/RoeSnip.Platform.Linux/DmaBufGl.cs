@@ -299,6 +299,11 @@ internal sealed unsafe class DmaBufGl : IDisposable
         internal uint Texture, Fbo, SrcTexture;
         public int Width { get; internal set; }
         public int Height { get; internal set; }
+        /// <summary>Presentation ns of the frame drawn into this target, set on the GL thread.</summary>
+        internal long PresentedNs;
+        /// <summary>The <see cref="PresentedNs"/> the last ReadHalf/ReadBytes saw: GL jobs run in
+        /// order, so it is exactly the content that read copied.</summary>
+        public long ReadPresentedNs { get; internal set; }
     }
 
     /// <summary>Creates a target of the given size, or throws with the reason. GL thread only.</summary>
@@ -366,10 +371,15 @@ internal sealed unsafe class DmaBufGl : IDisposable
 
     /// <summary>Copies a DMA-BUF frame (R,G,B,A half floats) into <paramref name="t"/>. Returns null
     /// on success, otherwise the reason.</summary>
-    public string? CopyFrame(Target t, int fd, int offset, int stride, ulong modifier, uint fourcc = FourccAbgr16161616F)
+    public string? CopyFrame(Target t, int fd, int offset, int stride, ulong modifier, uint fourcc = FourccAbgr16161616F,
+        long presentedNs = 0)
     {
         string? error = null;
-        Invoke(() => error = CopyFrameOnThread(t, fd, offset, stride, modifier, fourcc));
+        Invoke(() =>
+        {
+            error = CopyFrameOnThread(t, fd, offset, stride, modifier, fourcc);
+            if (error is null) t.PresentedNs = presentedNs;
+        });
         return error;
     }
 
@@ -425,6 +435,7 @@ internal sealed unsafe class DmaBufGl : IDisposable
             glBindFramebuffer(Framebuffer, t.Fbo);
             glPixelStorei(0x0D05, 1); // GL_PACK_ALIGNMENT
             fixed (byte* d = dest) glReadPixels(x, y, width, height, Rgba, UnsignedByte, (IntPtr)d);
+            t.ReadPresentedNs = t.PresentedNs;
             int err = glGetError();
             if (err != 0) error = $"GL error 0x{err:X} reading the frame back";
         });
@@ -463,6 +474,7 @@ internal sealed unsafe class DmaBufGl : IDisposable
                     }
                 }
             }
+            t.ReadPresentedNs = t.PresentedNs;
             int err = glGetError();
             if (err != 0) error = $"GL error 0x{err:X} reading the frame back";
         });

@@ -142,6 +142,10 @@ public class SettingsTests : IDisposable
             Mp4SizePreset = "Max",
             GifFps = 42,
             Mp4Fps = 15,
+            TakeOverSystemPrintScreen = false,
+            PrintScreenSnippingBackup = "absent",
+            MacSymbolicHotkeyBackup = new Dictionary<string, string> { ["28"] = "" },
+            KdeShortcutBackup = new Dictionary<string, string> { ["_launch"] = "16777225" },
         };
 
         SettingsStore.Save(original, settingsPath);
@@ -162,9 +166,13 @@ public class SettingsTests : IDisposable
         Assert.Equal(original.ShareProviders, loaded.ShareProviders);
         Assert.Equal(original.ColorFormats, loaded.ColorFormats);
         Assert.Equal(original.GnomeShellKeybindingBackup, loaded.GnomeShellKeybindingBackup);
+        Assert.Equal(original.MacSymbolicHotkeyBackup, loaded.MacSymbolicHotkeyBackup);
+        Assert.Equal(original.KdeShortcutBackup, loaded.KdeShortcutBackup);
         var originalWithLoadedLists = original with
         {
             GnomeShellKeybindingBackup = loaded.GnomeShellKeybindingBackup,
+            MacSymbolicHotkeyBackup = loaded.MacSymbolicHotkeyBackup,
+            KdeShortcutBackup = loaded.KdeShortcutBackup,
             RecentPickedColors = loaded.RecentPickedColors,
             CustomColors = loaded.CustomColors,
             PaletteColors = loaded.PaletteColors,
@@ -199,9 +207,13 @@ public class SettingsTests : IDisposable
         Assert.Equal(original.ShareProviders, loaded.ShareProviders);
         Assert.Equal(original.ColorFormats, loaded.ColorFormats);
         Assert.Equal(original.GnomeShellKeybindingBackup, loaded.GnomeShellKeybindingBackup);
+        Assert.Equal(original.MacSymbolicHotkeyBackup, loaded.MacSymbolicHotkeyBackup);
+        Assert.Equal(original.KdeShortcutBackup, loaded.KdeShortcutBackup);
         var originalWithLoadedLists = original with
         {
             GnomeShellKeybindingBackup = loaded.GnomeShellKeybindingBackup,
+            MacSymbolicHotkeyBackup = loaded.MacSymbolicHotkeyBackup,
+            KdeShortcutBackup = loaded.KdeShortcutBackup,
             RecentPickedColors = loaded.RecentPickedColors,
             CustomColors = loaded.CustomColors,
             PaletteColors = loaded.PaletteColors,

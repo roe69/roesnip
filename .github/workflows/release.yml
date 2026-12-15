@@ -620,6 +620,7 @@ jobs:
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>CFBundleIconFile</key><string>RoeSnip</string>
             <key>LSMinimumSystemVersion</key><string>13.0</string>
+            <key>LSUIElement</key><true/>
             <key>NSMicrophoneUsageDescription</key><string>RoeSnip records your microphone into screen recordings when you turn it on.</string>
           </dict>
           </plist>

@@ -395,6 +395,19 @@ public partial class ToolbarControl : UserControl
     /// (ToolbarControl.xaml.cs:262-274), swapping WPF's ColorDialog for ColorReplaceFlyout since
     /// this control (not OverlayWindow) is the one holding the swatch Control the flyout anchors
     /// to.</summary>
+    /// <summary>`palette` automation command: opens swatch <paramref name="index"/>'s Replace picker,
+    /// the same one its "Replace..." menu item opens. Returns an error or null.</summary>
+    internal string? OpenReplaceForAutomation(int index)
+    {
+        if (index < 0 || index >= _colorSwatchPanel.Children.Count
+            || _colorSwatchPanel.Children[index] is not ToggleButton { Tag: Color color } swatch)
+        {
+            return $"no palette swatch {index}";
+        }
+        ColorReplaceFlyout.Show(swatch, color, picked => PaletteReplaceRequested?.Invoke(index, picked));
+        return null;
+    }
+
     private ContextMenu BuildSwatchContextMenu(int paletteIndex, ToggleButton swatch, Color currentColor)
     {
         var replaceItem = new MenuItem { Header = "Replace..." };
@@ -675,7 +688,7 @@ public partial class ToolbarControl : UserControl
     private void BuildFontFamilyChoices()
     {
         _fontFamilyComboBox.ItemsSource = FontFamilyChoices.Value;
-        int segoe = IndexOfFontFamily("Segoe UI");
+        int segoe = IndexOfFontFamily(AnnotationFont.Default);
         _fontFamilyComboBox.SelectedIndex = segoe >= 0 ? segoe : (FontFamilyChoices.Value.Length > 0 ? 0 : -1);
     }
 
@@ -704,12 +717,12 @@ public partial class ToolbarControl : UserControl
         _suppressFontFamilyEvent = true;
         try
         {
-            // A persisted font that's since been uninstalled falls back to Segoe UI (then to the
+            // A persisted font that's since been uninstalled falls back to the OS default (then to the
             // list head as a last resort) rather than silently selecting an unrelated first entry.
             int index = IndexOfFontFamily(fontFamily);
             if (index < 0)
             {
-                index = IndexOfFontFamily("Segoe UI");
+                index = IndexOfFontFamily(AnnotationFont.Default);
             }
             _fontFamilyComboBox.SelectedIndex = index >= 0 ? index : (FontFamilyChoices.Value.Length > 0 ? 0 : -1);
         }

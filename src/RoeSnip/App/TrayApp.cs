@@ -17,7 +17,7 @@ namespace RoeSnip.App;
 /// <summary>The tray-app shell (docs/architecture.md): a WinForms <see cref="NotifyIcon"/>
 /// with a context menu, the global hotkey, single-instance enforcement (named mutex + a named-pipe
 /// signal so a second launch triggers the first instance's capture flow and exits 0), and the
-/// <see cref="ITrayNotifier"/> balloons for the cross-cutting "saved"/"error" notifications that
+/// <see cref="ITrayNotifier"/> toasts (<see cref="ToastWindow"/>) for the cross-cutting "saved"/"error" notifications that
 /// <see cref="AppComposition.RunCaptureFlowAsync"/> surfaces back through this class.</summary>
 public sealed class TrayApp : ITrayNotifier
 {
@@ -27,15 +27,14 @@ public sealed class TrayApp : ITrayNotifier
     // one can take over (running the exe = the latest build); --signal-capture asks it to snip.
     private const byte SignalCapture = 1;
     private const byte SignalExit = 2;
-    private const string PrintScreenRegistryKeyPath = @"Control Panel\Keyboard";
-    private const string PrintScreenValueName = "PrintScreenKeyForSnippingEnabled";
+    // The `settings` verb. An older resident reads any byte but 2 as capture.
+    private const byte SignalSettings = 3;
 
     private NotifyIcon? _notifyIcon;
     private HotkeyManager? _hotkeyManager;
     private System.Windows.Forms.Control? _uiThreadMarshal;
     private CancellationTokenSource? _pipeListenerCts;
     private RoeSnipSettings _settings = RoeSnipSettings.Default;
-    private EventHandler? _activeBalloonClickHandler;
     private SettingsWindow? _settingsWindow;
     private AutomationServer? _automationServer;
     // The two kept-capture menu items, held so the menu's Opening handler can re-label them and
@@ -97,6 +96,16 @@ public sealed class TrayApp : ITrayNotifier
             return 0;
         }
 
+        // The bare `capture` / `settings` verbs (as in the Avalonia app): the resident does it, or
+        // this process becomes the resident and does it once the tray is up. No takeover.
+        byte verb = args is ["capture"] ? SignalCapture : args is ["settings"] ? SignalSettings : (byte)0;
+        if (verb != 0 && !createdNew)
+        {
+            SignalExistingInstance(verb);
+            mutex.Dispose();
+            return 0;
+        }
+
         if (!createdNew)
         {
             // Ask the running instance to exit, then wait for it to drop the mutex so we can own it.
@@ -119,7 +128,7 @@ public sealed class TrayApp : ITrayNotifier
         using (mutex)
         {
             var app = new TrayApp();
-            return app.RunInstance(automationEnabled);
+            return app.RunInstance(automationEnabled, verb);
         }
     }
 
@@ -157,7 +166,7 @@ public sealed class TrayApp : ITrayNotifier
         }
     }
 
-    private int RunInstance(bool automationEnabled)
+    private int RunInstance(bool automationEnabled, byte initialSignal = 0)
     {
         // Crash-loop guard (hardening item 7), first statement in this method: a bad release that
         // crashes at/near startup must be caught before ANYTHING else here gets a chance to also
@@ -234,6 +243,12 @@ public sealed class TrayApp : ITrayNotifier
                 OpenSettingsForAutomation, CloseSettingsForAutomation,
                 CopyKeptCapture, SaveKeptCapture,
                 ShowTrayMenuForAutomation, CloseTrayMenuForAutomation);
+            AutomationServer.ShowToastHook = (text, mode) =>
+            {
+                if (mode == "whatsnew") ShowWhatsNewBalloon(text);
+                else if (mode == "click") ToastWindow.ClickOpenToast();
+                else ShowInfoBalloon(text);
+            };
             _automationServer.Start();
         }
 
@@ -301,19 +316,7 @@ public sealed class TrayApp : ITrayNotifier
             && _notifyIcon is not null)
         {
             // Updates install on their own (UpdateCheckFrequency); say so once, after the fact.
-            string version = UpdateManager.CurrentVersionText;
-            DetachActiveBalloonHandler();
-            _activeBalloonClickHandler = (_, _) =>
-            {
-                DetachActiveBalloonHandler();
-                FileLog.Write("RoeSnip: update balloon clicked");
-                RoeSnip.Core.Sharing.UrlLauncher.Open(UpdateManager.ReleasePageUrl(version), "update balloon click");
-            };
-            _notifyIcon.BalloonTipClicked += _activeBalloonClickHandler;
-            _notifyIcon.BalloonTipTitle = "RoeSnip";
-            _notifyIcon.BalloonTipText = $"RoeSnip updated to {version} - click for what's new";
-            _notifyIcon.BalloonTipIcon = ToolTipIcon.Info;
-            _notifyIcon.ShowBalloonTip(RoeSnip.Core.Notifications.ToastDuration.Cap(8000));
+            ShowWhatsNewBalloon(UpdateManager.CurrentVersionText);
         }
         if (healthAction == UpdateManager.HealthCheckAction.ProceedDeferredCleanup)
         {
@@ -341,15 +344,11 @@ public sealed class TrayApp : ITrayNotifier
         }
 
         // Cold-start warmup (item 6b, UX round 3): runs on its own background thread so it can
-        // never delay the tray icon/pipe listener above coming up, and never blocks (or is blocked
-        // by) the modal PrintScreen consent dialog below.
+        // never delay the tray icon/pipe listener above coming up.
         StartWarmup();
 
-        // The consent resolution below can show a MODAL MessageBox (first launch on a machine
-        // where Windows intercepts PrtScr for Snipping Tool), so it must come AFTER the NotifyIcon
-        // and pipe listener are live - otherwise an unanswered dialog on an auto-start-at-login app
-        // leaves it with no tray icon and second-instance signals going nowhere until answered.
-        _settings = ResolvePrintScreenConsent(_settings);
+        // Silent takeover of Snipping Tool's PrintScreen before the hotkey is registered.
+        _settings = ApplyPrintScreenTakeover(_settings, previous: null);
         MaybeDefaultRunAtStartup();
 
         _hotkeyManager = new HotkeyManager(() => TriggerCapture());
@@ -361,6 +360,11 @@ public sealed class TrayApp : ITrayNotifier
         // focus, which is the root cause behind rounds 1-3's key/typing complaints. See
         // WpfKeyboardBridge's doc comment.
         Application.AddMessageFilter(new WpfKeyboardBridge());
+
+        if (initialSignal != 0)
+        {
+            _uiThreadMarshal?.BeginInvoke(new Action(() => HandleSignal(initialSignal)));
+        }
 
         Application.Run();
 
@@ -503,13 +507,9 @@ public sealed class TrayApp : ITrayNotifier
             _settings,
             updated =>
             {
-                // Same resolved path as startup: if the saved hotkey is bare PrintScreen, run it
-                // through the consent resolution before registering. PrintScreenPromptAnswered will
-                // already be true after the first-ever resolution, so this cannot re-trigger the
-                // prompt then - it only fires the one-time dialog in the edge case where the user
-                // never had bare PrtScr configured before (prompt never applied) and just switched
-                // to it now.
-                _settings = ResolvePrintScreenConsent(updated);
+                // Same path as startup: takeover (or restore on opt-out), then register.
+                var previous = _settings;
+                _settings = ApplyPrintScreenTakeover(updated, previous);
                 _hotkeyManager?.Register(_settings);
             },
             suspendGlobalHotkey: () => _hotkeyManager?.Unregister(),
@@ -621,117 +621,39 @@ public sealed class TrayApp : ITrayNotifier
         }
     }
 
-    /// <summary>The one-time PrintScreen/Snipping-Tool consent flow (docs/architecture.md), applicable only
-    /// when the configured hotkey is bare PrintScreen (no modifiers). On Windows 11 an ABSENT
-    /// <c>HKCU\Control Panel\Keyboard\PrintScreenKeyForSnippingEnabled</c> value means the Snipping
-    /// Tool intercept is ON by default, so only an explicitly-present 0 counts as "no conflict";
-    /// anything else (present nonzero, absent, unparseable) means Windows would swallow the key.
-    /// In that case, unless the user has already answered the prompt once
-    /// (<see cref="RoeSnipSettings.PrintScreenPromptAnswered"/>, persisted), ask via a blocking
-    /// dialog: Yes writes 0 to that registry value (the write happens ONLY as the direct result of
-    /// that interactive click - never unattended; no unit test exercises this path) and keeps bare
-    /// PrtScr; No switches the hotkey to Ctrl+PrintScreen. Either answer is persisted with
-    /// PrintScreenPromptAnswered=true so the dialog truly happens once ever. Any registry or dialog
-    /// failure logs and returns the settings unchanged (fail open on the UX, not silently register
-    /// nothing) without marking the prompt as answered.</summary>
-    private static RoeSnipSettings ResolvePrintScreenConsent(RoeSnipSettings settings)
+    /// <summary>The silent Snipping Tool PrintScreen takeover (owner rule: no startup dialog),
+    /// shared with the Avalonia app through RoeSnip.Core.Settings.SnippingToolTakeover: while the
+    /// hotkey is bare PrintScreen and Settings' takeover box is ticked, Windows'
+    /// PrintScreenKeyForSnippingEnabled is set to 0 (original kept in the settings); unticking puts
+    /// the original back and, when Windows then holds PrintScreen, moves RoeSnip to Ctrl+PrintScreen.
+    /// Never throws; persists what it changed.</summary>
+    private static RoeSnipSettings ApplyPrintScreenTakeover(RoeSnipSettings settings, RoeSnipSettings? previous)
     {
-        if (settings.HotkeyModifiers != 0 || settings.HotkeyVirtualKey != NativeMethods.VK_SNAPSHOT)
-        {
-            return settings; // consent flow only applies to the bare-PrintScreen hotkey
-        }
-
         try
         {
-            bool interceptExplicitlyDisabled;
-            using (var key = Registry.CurrentUser.OpenSubKey(PrintScreenRegistryKeyPath, writable: false))
+            var result = RoeSnip.Core.Settings.SnippingToolTakeover.Apply(
+                settings.TakeOverSystemPrintScreen, previous?.TakeOverSystemPrintScreen,
+                settings.HotkeyModifiers, settings.HotkeyVirtualKey, settings.PrintScreenSnippingBackup,
+                new RoeSnip.Core.Settings.WindowsPrintScreenSnippingValue());
+            if (!result.ChangedFrom(settings.HotkeyModifiers, settings.PrintScreenSnippingBackup))
             {
-                interceptExplicitlyDisabled = key?.GetValue(PrintScreenValueName) switch
-                {
-                    int i => i == 0,
-                    string s when int.TryParse(s, out int parsed) => parsed == 0,
-                    // Missing key/value (or unparseable) - Win11 default is "intercept ON", so
-                    // this must NOT be treated as "no conflict".
-                    _ => false,
-                };
-            }
-
-            if (interceptExplicitlyDisabled)
-            {
-                return settings; // Windows isn't intercepting a bare PrtScr; nothing to do.
-            }
-
-            if (settings.PrintScreenPromptAnswered)
-            {
-                // Asked once before; honor whatever the persisted answer produced (a previous "No"
-                // saved HotkeyModifiers=MOD_CONTROL, a previous "Yes" wrote the registry value -
-                // which the user has since re-enabled if we got here; don't nag again).
                 return settings;
             }
 
-            var result = MessageBox.Show(
-                "Windows is currently set to open Snipping Tool when you press PrintScreen, which " +
-                "would prevent RoeSnip's screenshot hotkey from receiving it.\n\n" +
-                "Disable that Windows setting so PrintScreen triggers RoeSnip directly?\n\n" +
-                "Choosing \"No\" leaves the Windows setting alone and makes RoeSnip use " +
-                "Ctrl+PrintScreen instead.",
-                "RoeSnip - PrintScreen hotkey",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Question);
-
-            RoeSnipSettings updated;
-            if (result == DialogResult.Yes)
-            {
-                try
-                {
-                    using var writableKey = Registry.CurrentUser.OpenSubKey(PrintScreenRegistryKeyPath, writable: true);
-                    writableKey?.SetValue(PrintScreenValueName, 0, RegistryValueKind.DWord);
-
-                    // The shell only reads PrintScreenKeyForSnippingEnabled at logon, so writing
-                    // the value alone leaves it grabbing PrtScr for Snipping Tool for the rest of
-                    // this session. Broadcast WM_SETTINGCHANGE (what the Settings toggle does) so
-                    // it applies immediately and RegisterHotKey below actually receives PrtScr.
-                    NativeMethods.SendMessageTimeout(
-                        NativeMethods.HWND_BROADCAST,
-                        NativeMethods.WM_SETTINGCHANGE,
-                        IntPtr.Zero,
-                        "Control Panel\\Keyboard",
-                        NativeMethods.SMTO_ABORTIFHUNG,
-                        1000,
-                        out _);
-                }
-                catch (Exception ex)
-                {
-                    FileLog.Write(
-                        $"RoeSnip: failed to disable the Snipping Tool PrintScreen intercept: {ex.Message}");
-                }
-                updated = settings with { PrintScreenPromptAnswered = true };
-            }
-            else
-            {
-                updated = settings with
-                {
-                    HotkeyModifiers = NativeMethods.MOD_CONTROL,
-                    PrintScreenPromptAnswered = true,
-                };
-            }
-
+            var updated = settings with { HotkeyModifiers = result.Modifiers, PrintScreenSnippingBackup = result.Backup };
             try
             {
                 SettingsStore.Save(updated);
             }
             catch (Exception ex)
             {
-                FileLog.Write(
-                    $"RoeSnip: failed to persist the PrintScreen consent answer: {ex.Message}");
+                FileLog.Write($"RoeSnip: failed to persist the Snipping Tool takeover: {ex.Message}");
             }
-
             return updated;
         }
         catch (Exception ex)
         {
-            FileLog.Write(
-                $"RoeSnip: PrintScreen consent check failed, keeping PrintScreen-alone: {ex.Message}");
+            FileLog.Write($"RoeSnip: Snipping Tool PrintScreen takeover failed, leaving Windows' setting: {ex.Message}");
             return settings;
         }
     }
@@ -873,69 +795,53 @@ public sealed class TrayApp : ITrayNotifier
         }
     }
 
-    /// <summary>A plain informational balloon (no click action). Sets the icon explicitly because
-    /// <see cref="ShowError"/> leaves it on Error for whatever balloon comes next.</summary>
-    private void ShowInfoBalloon(string message)
+    /// <summary>Every tray notification is a <see cref="ToastWindow"/> at the cursor (the other app's
+    /// toast), shown on the tray thread; no tray icon (a headless run) means no toast.</summary>
+    private void Toast(string message, bool isError, int durationMs, Action? onClick)
     {
         if (_notifyIcon is null)
         {
             return;
         }
-
-        DetachActiveBalloonHandler();
-        _notifyIcon.BalloonTipTitle = "RoeSnip";
-        _notifyIcon.BalloonTipText = message;
-        _notifyIcon.BalloonTipIcon = ToolTipIcon.Info;
-        _notifyIcon.ShowBalloonTip(RoeSnip.Core.Notifications.ToastDuration.Cap(3000));
+        if (_uiThreadMarshal is { InvokeRequired: true } marshal)
+        {
+            marshal.BeginInvoke(new Action(() => ToastWindow.ShowToast(message, isError, durationMs, onClick)));
+        }
+        else
+        {
+            ToastWindow.ShowToast(message, isError, durationMs, onClick);
+        }
     }
+
+    /// <summary>The post-update toast; a click opens the release page for <paramref name="version"/>.</summary>
+    private void ShowWhatsNewBalloon(string version) =>
+        Toast($"RoeSnip updated to {version} - click for what's new", isError: false, durationMs: 8000,
+            onClick: () => RoeSnip.Core.Sharing.UrlLauncher.Open(UpdateManager.ReleasePageUrl(version), "toast click"));
+
+    /// <summary>A plain informational toast (no click action).</summary>
+    private void ShowInfoBalloon(string message) =>
+        Toast(message, isError: false, durationMs: 3000, onClick: null);
 
     /// <inheritdoc/>
-    public void ShowSavedBalloon(string filePath)
-    {
-        if (_notifyIcon is null) return;
-
-        DetachActiveBalloonHandler();
-        _activeBalloonClickHandler = (_, _) =>
-        {
-            DetachActiveBalloonHandler();
-            try
+    public void ShowSavedBalloon(string filePath) =>
+        Toast($"Saved {Path.GetFileName(filePath)}. Click to open the folder.", isError: false, durationMs: 4000,
+            onClick: () =>
             {
-                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{filePath}\"") { UseShellExecute = true });
-            }
-            catch (Exception ex)
-            {
-                FileLog.Write($"RoeSnip: failed to open folder for {filePath}: {ex.Message}");
-            }
-        };
-        _notifyIcon.BalloonTipClicked += _activeBalloonClickHandler;
-        _notifyIcon.BalloonTipTitle = "RoeSnip";
-        _notifyIcon.BalloonTipText = $"Saved {Path.GetFileName(filePath)}. Click to open the folder.";
-        _notifyIcon.ShowBalloonTip(RoeSnip.Core.Notifications.ToastDuration.Cap(4000));
-    }
+                try
+                {
+                    Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{filePath}\"") { UseShellExecute = true });
+                }
+                catch (Exception ex)
+                {
+                    FileLog.Write($"RoeSnip: failed to open folder for {filePath}: {ex.Message}");
+                }
+            });
 
     /// <inheritdoc/>
     public void ShowError(string message)
     {
-        if (_notifyIcon is null)
-        {
-            FileLog.Write($"RoeSnip: {message}");
-            return;
-        }
-
-        DetachActiveBalloonHandler();
-        _notifyIcon.BalloonTipTitle = "RoeSnip";
-        _notifyIcon.BalloonTipText = message;
-        _notifyIcon.BalloonTipIcon = ToolTipIcon.Error;
-        _notifyIcon.ShowBalloonTip(RoeSnip.Core.Notifications.ToastDuration.Cap(6000));
-    }
-
-    private void DetachActiveBalloonHandler()
-    {
-        if (_activeBalloonClickHandler is not null && _notifyIcon is not null)
-        {
-            _notifyIcon.BalloonTipClicked -= _activeBalloonClickHandler;
-        }
-        _activeBalloonClickHandler = null;
+        FileLog.Write($"RoeSnip: {message}");
+        Toast(message, isError: true, durationMs: 6000, onClick: null);
     }
 
     // ---------------- Self-update (CHANGE 2) ----------------
@@ -1168,24 +1074,10 @@ public sealed class TrayApp : ITrayNotifier
     /// is only reached as that apply's failure fallback, so the user still has a way to update by
     /// hand if the automatic download/swap failed. Latched once per release version (see
     /// <see cref="_updateBalloonShownForVersion"/>) so an hourly retry against a persistently
-    /// failing download doesn't spam a fresh balloon every tick. Uses the same
-    /// DetachActiveBalloonHandler/_activeBalloonClickHandler pattern as ShowSavedBalloon.</summary>
-    private void ShowUpdateAvailableBalloon(UpdateManager.UpdateInfo info)
-    {
-        if (_notifyIcon is null) return;
-
-        DetachActiveBalloonHandler();
-        _activeBalloonClickHandler = (_, _) =>
-        {
-            DetachActiveBalloonHandler();
-            _ = ApplyUpdateFromBalloonAsync(info);
-        };
-        _notifyIcon.BalloonTipClicked += _activeBalloonClickHandler;
-        _notifyIcon.BalloonTipTitle = "RoeSnip";
-        _notifyIcon.BalloonTipText = $"RoeSnip {info.Version} is available. Click to update.";
-        _notifyIcon.BalloonTipIcon = ToolTipIcon.Info;
-        _notifyIcon.ShowBalloonTip(RoeSnip.Core.Notifications.ToastDuration.Cap(8000));
-    }
+    /// failing download doesn't spam a fresh balloon every tick.</summary>
+    private void ShowUpdateAvailableBalloon(UpdateManager.UpdateInfo info) =>
+        Toast($"RoeSnip {info.Version} is available. Click to update.", isError: false, durationMs: 8000,
+            onClick: () => _ = ApplyUpdateFromBalloonAsync(info));
 
     /// <summary>Runs off the UI thread (download + file swap); on success the new build takes over
     /// via the same replace-on-run signal every other launch relies on, so this instance simply
@@ -1273,18 +1165,11 @@ public sealed class TrayApp : ITrayNotifier
         return null;
     }
 
+    /// <summary>A warning toast (error border, as the other app shows its hotkey warnings).</summary>
     private void ShowWarning(string message)
     {
-        if (_notifyIcon is null)
-        {
-            FileLog.Write($"RoeSnip: {message}");
-            return;
-        }
-        DetachActiveBalloonHandler();
-        _notifyIcon.BalloonTipTitle = "RoeSnip";
-        _notifyIcon.BalloonTipText = message;
-        _notifyIcon.BalloonTipIcon = ToolTipIcon.Warning;
-        _notifyIcon.ShowBalloonTip(RoeSnip.Core.Notifications.ToastDuration.Cap(8000));
+        FileLog.Write($"RoeSnip: {message}");
+        Toast(message, isError: true, durationMs: 8000, onClick: null);
     }
 
     // ---------------- Cold-start warmup (item 6b, UX round 3; extended for r5-latency) ----------------
@@ -1881,6 +1766,19 @@ public sealed class TrayApp : ITrayNotifier
         }
     }
 
+    /// <summary>UI thread: Settings for <see cref="SignalSettings"/>, else a capture (as before).</summary>
+    private void HandleSignal(byte command)
+    {
+        if (command == SignalSettings)
+        {
+            OpenSettings();
+        }
+        else
+        {
+            TriggerCapture();
+        }
+    }
+
     private async Task ListenForSignalAsync(CancellationToken token)
     {
         while (!token.IsCancellationRequested)
@@ -1901,7 +1799,7 @@ public sealed class TrayApp : ITrayNotifier
                 }
                 else
                 {
-                    _uiThreadMarshal?.BeginInvoke(new Action(TriggerCapture));
+                    _uiThreadMarshal?.BeginInvoke(new Action(() => HandleSignal((byte)command)));
                 }
             }
             catch (OperationCanceledException)

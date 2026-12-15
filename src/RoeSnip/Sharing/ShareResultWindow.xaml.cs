@@ -53,6 +53,13 @@ public partial class ShareResultWindow : Window
 
         PositionNextToCursor();
 
+        // Kept out of captures, like every other window of ours that can be up when one runs.
+        if (Environment.GetEnvironmentVariable("ROESNIP_DIAG_NOEXCLUDE") != "1"
+            && !NativeMethods.SetWindowDisplayAffinity(new WindowInteropHelper(this).EnsureHandle(), NativeMethods.WDA_EXCLUDEFROMCAPTURE))
+        {
+            FileLog.Write("RoeSnip: SetWindowDisplayAffinity(EXCLUDEFROMCAPTURE) failed on the share result window (non-fatal).");
+        }
+
         _followTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
         _followTimer.Tick += (_, _) => FollowPointer();
         _followTimer.Start();

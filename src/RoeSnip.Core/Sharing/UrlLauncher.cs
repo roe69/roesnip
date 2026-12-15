@@ -11,10 +11,15 @@ public static class UrlLauncher
 {
     private static readonly TimeSpan ExitWait = TimeSpan.FromSeconds(5);
 
-    /// <summary>Only http(s) pages are ever handed to the OS opener.</summary>
+    /// <summary>The Screen Recording pane of macOS System Settings (Privacy &amp; Security).</summary>
+    public const string MacScreenRecordingSettings =
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
+
+    /// <summary>Only http(s) pages, plus macOS System Settings panes, are handed to the OS opener.</summary>
     public static bool IsOpenable(string? url) =>
         Uri.TryCreate(url, UriKind.Absolute, out var uri)
-        && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp);
+        && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp
+            || uri.Scheme == "x-apple.systempreferences");
 
     /// <summary>The Linux openers tried in order: program and its leading arguments.</summary>
     public static IReadOnlyList<string[]> LinuxOpeners { get; } = new[]
@@ -67,9 +72,34 @@ public static class UrlLauncher
         }
     }
 
-    private static bool RunOpener(string[] opener, string url, string source, bool sanitise)
+    /// <summary>Linux: opens a local directory in the file manager through the same openers and
+    /// clean environment as a web page. Synchronous; true when an opener started and did not fail.</summary>
+    public static bool OpenFolderNow(string directory, string source)
     {
-        string name = string.Join(' ', opener);
+        InheritedDescriptors.MarkCloseOnExec();
+        foreach (var opener in LinuxOpeners)
+        {
+            if (Run([.. opener, directory], $"open folder ({source}) {directory}", string.Join(' ', opener), sanitise: true))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>Linux: runs a desktop program (argv[0] looked up on PATH) with the AppImage
+    /// environment stripped and no inherited descriptors. True on exit 0, or still running after 5 s.</summary>
+    public static bool RunDesktopProgram(IReadOnlyList<string> argv, string what)
+    {
+        InheritedDescriptors.MarkCloseOnExec();
+        return Run(argv, what, argv[0], sanitise: true);
+    }
+
+    private static bool RunOpener(string[] opener, string url, string source, bool sanitise) =>
+        Run([.. opener, url], $"open url ({source}) {url}", string.Join(' ', opener), sanitise);
+
+    private static bool Run(IReadOnlyList<string> argv, string what, string name, bool sanitise)
+    {
         try
         {
             // sh redirects the opener's output to /dev/null: a pipe we close later would kill a
@@ -78,8 +108,7 @@ public static class UrlLauncher
             psi.ArgumentList.Add("-c");
             psi.ArgumentList.Add("exec \"$@\" >/dev/null 2>&1");
             psi.ArgumentList.Add("roesnip-open");
-            foreach (string part in opener) psi.ArgumentList.Add(part);
-            psi.ArgumentList.Add(url);
+            foreach (string part in argv) psi.ArgumentList.Add(part);
             if (sanitise)
             {
                 ApplyEnvironment(psi);
@@ -87,25 +116,20 @@ public static class UrlLauncher
             using var process = Process.Start(psi);
             if (process is null)
             {
-                FileLog.Write($"RoeSnip: open url ({source}) {url}: {name} did not start");
+                FileLog.Write($"RoeSnip: {what}: {name} did not start");
                 return false;
             }
             if (!process.WaitForExit(ExitWait))
             {
-                FileLog.Write($"RoeSnip: open url ({source}) {url}: {name} still running after {ExitWait.TotalSeconds:0}s (taken as opened)");
+                FileLog.Write($"RoeSnip: {what}: {name} still running after {ExitWait.TotalSeconds:0}s (taken as opened)");
                 return true;
             }
-            if (process.ExitCode == 0)
-            {
-                FileLog.Write($"RoeSnip: open url ({source}) {url}: {name} exit 0");
-                return true;
-            }
-            FileLog.Write($"RoeSnip: open url ({source}) {url}: {name} exit {process.ExitCode}");
-            return false;
+            FileLog.Write($"RoeSnip: {what}: {name} exit {process.ExitCode}");
+            return process.ExitCode == 0;
         }
         catch (Exception ex)
         {
-            FileLog.Write($"RoeSnip: open url ({source}) {url}: {name} failed ({ex.GetType().Name}: {ex.Message})");
+            FileLog.Write($"RoeSnip: {what}: {name} failed ({ex.GetType().Name}: {ex.Message})");
             return false;
         }
     }

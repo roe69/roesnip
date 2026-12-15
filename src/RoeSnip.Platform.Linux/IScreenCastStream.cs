@@ -14,6 +14,14 @@ internal interface IScreenCastStream : IDisposable
     /// <summary>Bumped for every new frame; lets the recorder skip unchanged frames.</summary>
     long Sequence { get; }
 
+    /// <summary>Per-frame pts and region damage for the recorder (every buffer, also those never
+    /// read); null when the consumer sees no buffer metadata (the gst pipeline).</summary>
+    RoeSnip.Core.Recording.FrameNoteLog? Notes { get; }
+
+    /// <summary>CLOCK_MONOTONIC ns the newest frame was presented at (mutter's Header meta pts, else
+    /// its arrival); 0 before the first frame.</summary>
+    long PresentedNs { get; }
+
     bool WaitForFirstSample(TimeSpan timeout);
 
     /// <summary>Starts or stops the compositor producing frames for this stream. An idle stream keeps
@@ -24,7 +32,8 @@ internal interface IScreenCastStream : IDisposable
     /// <summary>Waits for a frame newer than <paramref name="sequence"/>. False on timeout or when the stream died.</summary>
     bool WaitForFrameAfter(long sequence, TimeSpan timeout);
 
-    /// <summary>Copies a block of the newest frame as tight BGRA8 (see <see cref="ScreenCastStream.TryCopy"/>).</summary>
+    /// <summary>Copies a block of the newest frame as tight BGRA8 (see <see cref="ScreenCastStream.TryCopy"/>).
+    /// <paramref name="presentedNs"/> is the copied content's own <see cref="PresentedNs"/> (0 = unknown).</summary>
     bool TryCopy(int srcLeft, int srcTop, int outWidth, int outHeight,
-        int monitorWidth, int monitorHeight, byte[] dest, out long sequence, out string? sizeNote);
+        int monitorWidth, int monitorHeight, byte[] dest, out long sequence, out long presentedNs, out string? sizeNote);
 }

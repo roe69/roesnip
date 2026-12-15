@@ -190,4 +190,36 @@ public class CursorCompositorTests
         Assert.False(CursorCompositor.Draw(f, 3, 3, Sprite2x2(), 10, -5));
         Assert.Equal(before, f);
     }
+
+    [Fact]
+    public void Draw_PaddedBgraRows_UseTheStride()
+    {
+        // 2x2 frame with 4 padding bytes per row (stride 12).
+        var f = new byte[24];
+        Assert.True(CursorCompositor.Draw(f, FrameFormat.Bgra8Srgb, 2, 2, 12, 1.0, Sprite2x2(), 1, 1));
+        Assert.Equal(new byte[] { 0, 0, 255, 255 }, f[0..4]);
+        Assert.Equal(new byte[] { 0, 255, 0, 255 }, f[4..8]);
+        Assert.Equal(new byte[] { 0, 0, 0, 0 }, f[8..12]); // padding untouched
+        Assert.Equal(new byte[] { 0, 0, 0, 0 }, f[12..16]); // clear sprite pixel
+    }
+
+    [Fact]
+    public void Draw_Fp16Frame_BlendsInLinearAtSdrWhite()
+    {
+        // 2x2 FP16 frame of linear 0.5 grey; SDR white = 1.0 buffer units (macOS EDR).
+        var f = new byte[2 * 2 * 8];
+        for (int o = 0; o < f.Length; o += 2) BitConverter.TryWriteBytes(f.AsSpan(o, 2), (Half)0.5f);
+        Assert.True(CursorCompositor.Draw(f, FrameFormat.Fp16ScRgb, 2, 2, 16, 1.0, Sprite2x2(), 1, 1));
+        float H(int o) => (float)BitConverter.ToHalf(f, o);
+        // Opaque red sprite pixel at 0,0: R = 1.0 (sRGB 255), G = B = 0.
+        Assert.Equal(1.0f, H(0), 3);
+        Assert.Equal(0.0f, H(2), 3);
+        Assert.Equal(0.0f, H(4), 3);
+        Assert.Equal(1.0f, H(6), 3);
+        // Clear sprite pixel at 0,1 keeps the frame.
+        Assert.Equal(0.5f, H(16), 3);
+        // Half-alpha grey (premultiplied 64 -> straight 127/128): linear ~0.212 * 0.502 + 0.5 * 0.498.
+        float expected = RoeSnip.Core.Color.ColorMath.SrgbByteToLinear(128) * (128 / 255f) + 0.5f * (1f - 128 / 255f);
+        Assert.Equal(expected, H(24), 2);
+    }
 }

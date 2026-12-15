@@ -22,6 +22,7 @@ namespace RoeSnip.Overlay;
 // colliding names to WPF's. (Declared after the namespace line - see AnnotationLayer.cs for why:
 // RoeSnip.Color, a sibling WP-A namespace, would otherwise shadow an outer-scope alias for "Color".)
 using OverlayShortcuts = RoeSnip.Core.Settings.OverlayShortcuts;
+using SelectionNudge = RoeSnip.Core.Overlay.SelectionNudge;
 using Point = System.Windows.Point;
 using Color = System.Windows.Media.Color;
 using TextBox = System.Windows.Controls.TextBox;
@@ -1504,6 +1505,40 @@ public partial class OverlayWindow : Window
         }
     }
 
+    /// <summary>`key` automation command: one press or release through the same code a real key
+    /// reaches. The grab cursor reads the live keyboard (Keyboard.Modifiers), so a fed Shift alone
+    /// does not show it here. Returns whether a press was consumed and the cursor afterwards.</summary>
+    internal (bool Handled, string Cursor) ProcessKeyForAutomation(Key key, ModifierKeys modifiers, bool up)
+    {
+        bool handled = false;
+        if (_initialized)
+        {
+            if (key is Key.LeftShift or Key.RightShift or Key.LeftCtrl or Key.RightCtrl)
+            {
+                UpdateToolCursor();
+            }
+            handled = !up && ProcessKeyCommand(key, modifiers);
+        }
+        string name = Cursor?.ToString() ?? "";
+        return (handled, Cursor is null ? "default" : name.Length == 0 ? "tool" : name);
+    }
+
+    /// <summary>`palette` automation command: opens a swatch's Replace colour dialog, as its
+    /// right-click menu does. Posted, since the dialog is modal and would hold the pipe.</summary>
+    internal string? OpenPaletteReplaceForAutomation(int index)
+    {
+        if (_toolbar is not { IsVisible: true })
+        {
+            return "no toolbar on this monitor (select first)";
+        }
+        if (index >= CurrentEffectivePalette().Count)
+        {
+            return $"no palette swatch {index}";
+        }
+        Dispatcher.BeginInvoke(new Action(() => OnPaletteReplaceRequested(index)));
+        return null;
+    }
+
     /// <summary>The single implementation of what each session key means, shared by two callers:
     /// this window's own WPF PreviewKeyDown (used whenever the overlay genuinely has OS focus) and
     /// SessionKeyboardHook's low-level keyboard hook (used unconditionally, since a background tray
@@ -1599,26 +1634,40 @@ public partial class OverlayWindow : Window
             // new-gesture entry point (mouse-drag selection, switching to a drawing tool).
             Annotations.Deselect();
             _onSelectionStarted(this); // selection lives on exactly one monitor - clear the others
-            SetSelection(RectPhysical.FromSize(0, 0, _frame.Width, _frame.Height));
+            // Through the session's distribute step, as `select` does, so a spanning selection's
+            // shared rect is dropped too (a plain SetSelection left it behind for Copy/Save).
+            _onSpanningCandidate(this, Monitor.BoundsPx, false);
+            _onFinalizeNewSelection(this);
             return true;
         }
 
         // Arrow keys fine-tune an existing selection without touching the mouse: move by 1 px
         // (Shift: 10 px), or with Ctrl held resize by moving the right/bottom edge instead.
         // Only when a selection exists and no drag owns the rect - mid-drag arrows would fight
-        // the mouse's SetSelection stream.
-        if (key is Key.Left or Key.Right or Key.Up or Key.Down
-            && _selectionPx is { } arrowSel && _dragMode == DragMode.None)
+        // the mouse's SetSelection stream. A spanning selection moves as one virtual rect.
+        if (key is Key.Left or Key.Right or Key.Up or Key.Down && _dragMode == DragMode.None
+            && (_isSpanningSelection ? _spanningVirtualRectPx : _selectionPx) is { } arrowSel)
         {
-            int step = shift ? 10 : 1;
-            int dx = key switch { Key.Left => -step, Key.Right => step, _ => 0 };
-            int dy = key switch { Key.Up => -step, Key.Down => step, _ => 0 };
-            var n = arrowSel.Normalized();
-            var adjusted = ctrl
-                ? new RectPhysical(n.Left, n.Top,
-                    Math.Max(n.Left + 2, n.Right + dx), Math.Max(n.Top + 2, n.Bottom + dy))
-                : new RectPhysical(n.Left + dx, n.Top + dy, n.Right + dx, n.Bottom + dy);
-            SetSelection(ClampToFrame(adjusted));
+            var dir = key switch
+            {
+                Key.Left => SelectionNudge.Direction.Left,
+                Key.Right => SelectionNudge.Direction.Right,
+                Key.Up => SelectionNudge.Direction.Up,
+                _ => SelectionNudge.Direction.Down,
+            };
+            var a = SelectionNudge.Apply(
+                new RoeSnip.Core.Capture.RectPhysical(arrowSel.Left, arrowSel.Top, arrowSel.Right, arrowSel.Bottom),
+                dir, shift, resize: ctrl);
+            var adjusted = new RectPhysical(a.Left, a.Top, a.Right, a.Bottom);
+            if (_isSpanningSelection)
+            {
+                _onSpanningCandidate(this, adjusted, !ctrl); // a move slides, a resize clamps
+                _onFinalizeNewSelection(this);
+            }
+            else
+            {
+                SetSelection(ClampToFrame(adjusted));
+            }
             return true;
         }
 

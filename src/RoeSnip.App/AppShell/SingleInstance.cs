@@ -307,6 +307,13 @@ public sealed class SingleInstance : IDisposable
         catch { return null; }
     }
 
+    /// <summary>True when a resident holds the single-instance lock; takes nothing.</summary>
+    public static bool IsResidentRunning()
+    {
+        using var probe = new Mutex(initiallyOwned: false, MutexName, out bool createdNew);
+        return !createdNew;
+    }
+
     /// <summary>Sends one signal byte to the resident instance's pipe. Returns false (and logs to
     /// stderr) if the resident instance could not be reached.</summary>
     public static bool SignalExistingInstance(InstanceSignal signal)

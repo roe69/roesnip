@@ -32,7 +32,7 @@ internal sealed class MacRecordingTake
 
 /// <summary>macOS <see cref="IRegionCaptureSource"/>. MP4 takes: produces no frames (the helper
 /// records the file itself); Paused/SetOrigin/faults are forwarded to and from the helper. GIF takes:
-/// crops of the display's kept-open stream on the <see cref="RecordingSchedule"/> cadence, emitted
+/// crops of the display's kept-open stream on the <see cref="PresentedFrameSchedule"/> cadence, emitted
 /// only when the stream has a new frame or the region moved.</summary>
 public sealed class MacRegionCaptureSource : IRegionCaptureSource
 {
@@ -172,12 +172,22 @@ public sealed class MacRegionCaptureSource : IRegionCaptureSource
         }
     }
 
-    /// <summary>GIF: region crops of the kept-open stream frame (no cursor, like a snip).</summary>
+    /// <summary>GIF: region crops of the kept-open stream frame (cursor-free, like a snip) with the
+    /// pointer drawn in from the helper's cursor reply; a pointer-only move emits a frame too.</summary>
     private void GifPumpLoop()
     {
-        var schedule = new RecordingSchedule(_targetFps, Stopwatch.Frequency);
+        CursorSprite? sprite = null;
+        uint spriteHash = 0;
+        bool cursorAvailable = true; // off for the take once the helper cannot answer
+        (bool, int, int, uint) lastCursor = default;
+        // Frames are judged and stamped on when the stream frame arrived in the helper (now - AgeMs),
+        // not the poll time. A round trip is asked for only once the next frame can be due.
+        var schedule = new PresentedFrameSchedule(_targetFps, Stopwatch.Frequency);
         int pollMs = Math.Clamp(250 / _targetFps, 2, 50);
-        ulong lastSequence = ulong.MaxValue;
+        int idleMs = Math.Max(pollMs, 1000 / _targetFps); // the screen did not change: the old poll rate
+        ulong lastSequence = ulong.MaxValue; // last frame taken
+        ulong seenSequence = ulong.MaxValue; // last frame fed to the cadence estimate
+        ulong lastChange = 0;                // newest frame known to have changed the crop
         long lastPacked = long.MinValue;
         int failures = 0;
         FileLog.Write($"RoeSnip: GIF recording from the scksnap stream, region {_width}x{_height} on {_monitor.DeviceName}");
@@ -185,16 +195,18 @@ public sealed class MacRegionCaptureSource : IRegionCaptureSource
         {
             if (_paused)
             {
+                schedule.Restart();
                 Thread.Sleep(pollMs);
                 continue;
             }
             long now = Stopwatch.GetTimestamp();
-            if (!schedule.ShouldAccept(now))
+            long packed = Volatile.Read(ref _originPacked);
+            long wanted = schedule.NextDuePresented;
+            if (packed == lastPacked && wanted > now)
             {
-                Thread.Sleep(pollMs);
+                Thread.Sleep((int)Math.Clamp((wanted - now) * 1000 / Stopwatch.Frequency, 1, pollMs));
                 continue;
             }
-            long packed = Volatile.Read(ref _originPacked);
             var (left, top) = Unpack(packed);
             ScksnapFrame raw;
             try
@@ -212,15 +224,77 @@ public sealed class MacRegionCaptureSource : IRegionCaptureSource
                 Thread.Sleep(pollMs);
                 continue;
             }
-            if ((raw.Sequence == lastSequence && packed == lastPacked) || raw.Width != _width || raw.Height != _height)
+            ScksnapCursor? cursor = null;
+            if (cursorAvailable)
             {
+                try
+                {
+                    cursor = _server.ReadCursor(_displayId, spriteHash);
+                }
+                catch (Exception ex) when (ex is IOException or TimeoutException or ScksnapUnavailableException or CaptureException)
+                {
+                    FileLog.Write($"RoeSnip: scksnap cursor read failed: {ex.Message}");
+                }
+                cursorAvailable = cursor is not null;
+                if (cursor is { Sprite: { } fresh } c)
+                {
+                    sprite = fresh;
+                    spriteHash = c.Hash;
+                }
+            }
+            var cursorKey = cursor is { } k ? (k.OnDisplay, k.X - left, k.Y - top, k.Hash) : default;
+            bool cursorMoved = cursorKey != lastCursor;
+            if ((raw.Sequence == lastSequence && packed == lastPacked && !cursorMoved) || raw.Width != _width || raw.Height != _height)
+            {
+                Thread.Sleep(idleMs);
                 continue;
             }
+            // The frame arrived AgeMs before the request; a region move is new content now (0).
+            long arrived = now - raw.AgeMs * Stopwatch.Frequency / 1000;
+            if (raw.Sequence != seenSequence)
+            {
+                bool continuous = seenSequence != ulong.MaxValue && raw.Sequence > seenSequence;
+                int frames = continuous ? (int)Math.Min(raw.Sequence - seenSequence, 1000UL) : 1;
+                // The helper names the newest frame whose dirty rects touched the crop (0 = unknown).
+                var change = RegionChange.Unknown;
+                if (raw.ChangeSequence > 0)
+                {
+                    change = raw.ChangeSequence > lastChange ? RegionChange.Changed : RegionChange.Unchanged;
+                    if (change == RegionChange.Changed && continuous && raw.ChangeSequence > seenSequence
+                        && raw.ChangeSequence < raw.Sequence)
+                    {
+                        // It changed on a frame between polls: note that frame at its own time.
+                        long changedAt = now - raw.ChangeAgeMs * Stopwatch.Frequency / 1000;
+                        schedule.Observe(changedAt, now, (int)Math.Min(raw.ChangeSequence - seenSequence, 1000UL),
+                            RegionChange.Changed);
+                        frames = (int)Math.Min(raw.Sequence - raw.ChangeSequence, 1000UL);
+                        change = RegionChange.Unchanged;
+                    }
+                    lastChange = Math.Max(lastChange, raw.ChangeSequence);
+                }
+                schedule.Observe(arrived, now, frames, change);
+                seenSequence = raw.Sequence;
+            }
+            // A region or pointer-only move is new content now (stamped 0 = now).
+            bool moved = packed != lastPacked || (raw.Sequence == lastSequence && cursorMoved);
+            long presented = moved ? 0 : arrived;
+            if (!schedule.IsDue(presented, now))
+            {
+                Thread.Sleep(pollMs);
+                continue;
+            }
+            long stamp = schedule.Accept(presented, now, sourceFrame: !moved);
             lastSequence = raw.Sequence;
             lastPacked = packed;
+            lastCursor = cursorKey;
             CapturedFrame frame;
             try
             {
+                if (cursor is { OnDisplay: true } on && sprite is not null)
+                {
+                    CursorCompositor.Draw(raw.Pixels, raw.FormatCode == 1 ? FrameFormat.Fp16ScRgb : FrameFormat.Bgra8Srgb,
+                        raw.Width, raw.Height, raw.Stride, 1.0, sprite, on.X - left, on.Y - top);
+                }
                 frame = MacCaptureBackend.ToCapturedFrame(raw, _monitor);
             }
             catch (CaptureException ex)
@@ -228,7 +302,7 @@ public sealed class MacRegionCaptureSource : IRegionCaptureSource
                 RaiseFaulted(ex);
                 return;
             }
-            if (!_queue.Writer.TryWrite(new RegionCaptureFrame(frame, now)))
+            if (!_queue.Writer.TryWrite(new RegionCaptureFrame(frame, stamp, schedule.Pacing)))
             {
                 frame.Dispose();
             }
@@ -416,7 +490,8 @@ file static class ModuleInit
         RecordingCapabilitiesRegistry.Register(
             () => OperatingSystem.IsMacOS(),
             () => ScksnapServer.Shared.EnsureRunning()
-                ? new RecordingCapabilities(SupportsMp4: true, SupportsMicrophone: true, SupportsLoopback: true)
+                ? new RecordingCapabilities(SupportsMp4: true, SupportsMicrophone: true, SupportsLoopback: true,
+                    Mp4AcrossMonitors: false) // one SCK stream per take; docs/parity.md says what the helper needs
                 : RecordingCapabilities.None);
     }
 }

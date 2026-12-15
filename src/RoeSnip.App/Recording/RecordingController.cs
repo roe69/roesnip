@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
+using Avalonia.Threading;
 using RoeSnip.Core.Capture;
 using RoeSnip.Core.Clipboard;
 using RoeSnip.Core.Diagnostics;
@@ -12,9 +14,10 @@ namespace RoeSnip.App.Recording;
 
 /// <summary>Owns the single active recording (if any) for the whole process - mirrors
 /// RoeSnip.App's own OverlayController.IsSessionActive/s_activeSession shape, and the WPF app's
-/// RoeSnip.Recording.RecordingController static class (same name, same role). Single-monitor takes
-/// only in this item - spanning (multi-monitor) recording is a separate, not-yet-ported track, same
-/// as the WPF app's own history (see docs/parity.md item 20's own note).</summary>
+/// RoeSnip.Recording.RecordingController static class (same name, same role). A selection over
+/// several monitors records as a spanning take (one region source per monitor composited by Core
+/// SpanningCanvasCompositor), and a single-monitor take dragged onto another monitor moves there,
+/// as in the WPF app.</summary>
 public static class RecordingController
 {
     private static RecordingSession? s_active; // set/cleared on the UI thread only
@@ -23,8 +26,10 @@ public static class RecordingController
 
     public static RecordingSession? Active => s_active;
 
-    /// <summary>Opens a new Setup-phase session for <paramref name="selectionPx"/> (monitor-relative
-    /// physical pixels) and marks it active. The selection is rounded down to even dimensions here
+    /// <summary>Opens a new Setup-phase session for <paramref name="selectionPx"/> (physical pixels
+    /// relative to <paramref name="monitor"/>'s origin; it may extend onto any of
+    /// <paramref name="monitors"/>, null = that monitor alone) and marks it active. The selection is
+    /// rounded down to even dimensions here
     /// (H.264 4:2:0 chroma subsampling requires it) - upstream of both encoders and RegionRecorder's
     /// own crop box, so nobody downstream ever sees an odd dimension. Throws if a recording is
     /// already active (mirrors the WPF app's own StartAsync contract) - the caller is expected to
@@ -32,7 +37,7 @@ public static class RecordingController
     /// concurrent capture/recording.</summary>
     public static RecordingSession StartNew(
         MonitorInfo monitor, RectPhysical selectionPx, RecordingFormat format,
-        RoeSnipSettings settings, ITrayNotifier? notifier = null)
+        RoeSnipSettings settings, ITrayNotifier? notifier = null, IReadOnlyList<MonitorInfo>? monitors = null)
     {
         if (s_active is not null)
         {
@@ -40,7 +45,7 @@ public static class RecordingController
         }
 
         var evenSelection = RoundDownToEven(selectionPx);
-        var session = new RecordingSession(monitor, evenSelection, format, settings, notifier);
+        var session = new RecordingSession(monitor, monitors ?? new[] { monitor }, evenSelection, format, settings, notifier);
         session.Start(); // Setup-phase bookkeeping only - throws on failure, nothing to clean up yet
         s_active = session;
         return session;
@@ -110,13 +115,33 @@ public sealed class RecordingSession
     /// comment).</summary>
     public event Action? Ended;
 
-    private readonly MonitorInfo _monitor;
-    private RectPhysical _selectionPx; // monitor-relative physical pixels, fixed size, position can slide (SetOrigin)
+    // _selectionPx is physical pixels relative to _anchor's origin (the monitor the take was drawn
+    // on; it never changes, so the outline/chrome/automation keep one convention) and may extend onto
+    // other monitors. _captureMonitor is the monitor a single-recorder take reads (a drag hands it
+    // over); a spanning take reads every monitor in _span instead.
+    private readonly MonitorInfo _anchor;
+    private readonly IReadOnlyList<MonitorInfo> _allMonitors;
+    private MonitorInfo _captureMonitor;
+    private RectPhysical _selectionPx; // fixed size once capturing, position can slide
     private readonly RecordingFormat _format;
     private readonly RoeSnipSettings _settings;
     private readonly ITrayNotifier? _notifier;
+    private bool _mp4AcrossMonitors = true; // RecordingCapabilities.Mp4AcrossMonitors, read at Start
 
-    private RegionRecorder? _recorder;
+    private RegionRecorder? _recorder; // single-recorder take; null while _span is set
+
+    /// <summary>A spanning take's slots and their recorders, index-aligned, published as ONE
+    /// reference (Volatile) so the encoder thread never pairs new slots with old recorders.</summary>
+    private sealed record SpanningTopology(SpanningCanvasCompositor.MonitorSlot[] Slots, RegionRecorder[] Recorders);
+    private SpanningTopology? _span;
+    private DispatcherTimer? _spanRebuildDebounce;
+    private RectPhysical _pendingSpanSelectionAbs;
+    private IReadOnlyList<MonitorInfo>? _pendingSpanMonitors;
+
+    /// <summary>Fires when the session itself moved the selection (a handoff clamps it onto the new
+    /// monitor; BeginCapture snaps a region left in a gap) - anchor-relative, like
+    /// <see cref="SelectionPx"/>. The outline and chrome follow it.</summary>
+    public event Action<RectPhysical>? SelectionAdjusted;
     private IVideoEncoder? _encoder;
     private IAudioCaptureDevice? _audio;
     private Thread? _encoderThread;
@@ -158,10 +183,12 @@ public sealed class RecordingSession
     private long _captureStartTicks; // Stopwatch.GetTimestamp() at the first BeginCapture of this take - RecordingOrchestrator's elapsed-time HUD reads Elapsed off this
 
     public RecordingSession(
-        MonitorInfo monitor, RectPhysical selectionPx, RecordingFormat format,
+        MonitorInfo monitor, IReadOnlyList<MonitorInfo> monitors, RectPhysical selectionPx, RecordingFormat format,
         RoeSnipSettings settings, ITrayNotifier? notifier)
     {
-        _monitor = monitor;
+        _anchor = monitor;
+        _captureMonitor = monitor;
+        _allMonitors = monitors.Count > 0 ? monitors : new[] { monitor };
         _selectionPx = selectionPx;
         _format = format;
         _settings = settings;
@@ -173,11 +200,25 @@ public sealed class RecordingSession
     public bool IsReviewing => _phase == Phase.Reviewing;
     public bool IsPaused => _paused;
 
-    /// <summary>Exposed for item 21's RecordingChrome/RegionOutline construction and repositioning -
-    /// this class itself never reads these back from the orchestration layer.</summary>
-    public MonitorInfo Monitor => _monitor;
+    /// <summary>The coordinate origin of <see cref="SelectionPx"/> (the monitor the take was drawn
+    /// on) - for RecordingChrome/RegionOutline placement and automation; never changes.</summary>
+    public MonitorInfo Monitor => _anchor;
+    public IReadOnlyList<MonitorInfo> Monitors => _allMonitors;
     public RectPhysical SelectionPx => _selectionPx;
     public RecordingFormat Format => _format;
+
+    /// <summary>False for an MP4 take whose encoder records one display natively (macOS): the
+    /// region then stays on <see cref="Monitor"/>.</summary>
+    public bool CanLeaveMonitor => _format == RecordingFormat.Gif || _mp4AcrossMonitors;
+
+    /// <summary>The monitor a single-recorder take reads now, or a spanning take's first.</summary>
+    public MonitorInfo CaptureMonitor => Volatile.Read(ref _span) is { } span ? span.Slots[0].Monitor : _captureMonitor;
+
+    private RectPhysical ToAbsolute(RectPhysical anchorRelative) => RectPhysical.FromSize(
+        anchorRelative.Left + _anchor.BoundsPx.Left, anchorRelative.Top + _anchor.BoundsPx.Top,
+        anchorRelative.Width, anchorRelative.Height);
+
+    private RectPhysical ToAnchorRelative(RectPhysical absolute) => MultiMonitorRecording.ToMonitorRelative(absolute, _anchor);
 
     /// <summary>Wall-clock time actually recorded so far (pause/review spans excluded, same
     /// accumulator EncoderLoop's own timestamps use) - RecordingOrchestrator's HUD timer reads this
@@ -232,7 +273,8 @@ public sealed class RecordingSession
         // Fixed tone-map options, computed ONCE here from monitor metadata - never re-derived per
         // frame (a per-frame auto-derived peak would visibly pump exposure on fluctuating HDR
         // content, an auto-exposure-style flicker).
-        _fixedToneMapOpts = ComputeFixedToneMapOpts(_monitor);
+        _fixedToneMapOpts = ComputeFixedToneMapOpts(_anchor);
+        _mp4AcrossMonitors = _format == RecordingFormat.Gif || RecordingCapabilitiesRegistry.ForCurrentPlatform().Mp4AcrossMonitors;
 
         FileLog.Write($"RoeSnip: recording setup opened ({_format}, {_selectionPx.Width}x{_selectionPx.Height})");
     }
@@ -308,10 +350,37 @@ public sealed class RecordingSession
             return; // stray double-invoke
         }
 
+        // Setup may have moved the region onto or across other monitors: 2+ intersected monitors is
+        // a spanning take, 1 a single-recorder take on that monitor, 0 (left in a gap between
+        // monitors) snaps onto the nearest one, as in the WPF app.
+        var selectionAbs = ToAbsolute(_selectionPx);
+        var intersecting = MultiMonitorRecording.IntersectingMonitors(selectionAbs, _allMonitors);
+        if (intersecting.Count == 0)
+        {
+            var owner = MultiMonitorRecording.FindOwningMonitor(selectionAbs, _allMonitors) ?? _captureMonitor;
+            selectionAbs = MultiMonitorRecording.ClampToMonitor(selectionAbs, owner);
+            _selectionPx = ToAnchorRelative(selectionAbs);
+            SelectionAdjusted?.Invoke(_selectionPx);
+            intersecting = new[] { owner };
+        }
+        bool spanning = intersecting.Count > 1;
+        if (spanning && !CanLeaveMonitor)
+        {
+            // Belt: the overlay and the outline already keep such a take on one display.
+            _notifier?.ShowError("MP4 across displays is not available on macOS yet. Record a GIF, or keep the region on one display.");
+            return;
+        }
+
         try
         {
-            _recorder = new RegionRecorder(_monitor, _selectionPx, _targetFps);
-            _recorder.Faulted += OnRecorderFaulted;
+            if (!spanning)
+            {
+                _captureMonitor = intersecting[0];
+                _fixedToneMapOpts = ComputeFixedToneMapOpts(_captureMonitor);
+                _recorder = new RegionRecorder(_captureMonitor, MultiMonitorRecording.ToMonitorRelative(selectionAbs, _captureMonitor), _targetFps);
+                _recorder.Faulted += OnRecorderFaulted;
+            }
+            // A spanning take's recorders start below, once the encoder can take frames.
 
             if (_format == RecordingFormat.Mp4)
             {
@@ -349,7 +418,14 @@ public sealed class RecordingSession
 
             // Started last (after the encoder is ready to receive frames) so no captured frame is
             // ever silently dropped for lack of a sink.
-            _recorder.Start();
+            if (spanning)
+            {
+                StartSpanningRecorders(selectionAbs, intersecting);
+            }
+            else
+            {
+                _recorder!.Start();
+            }
 
             _paused = false;
             _pausedTicks = 0;
@@ -359,7 +435,9 @@ public sealed class RecordingSession
             // There is no such graceful degradation for whatever the user is doing in the foreground
             // while a recording runs; giving this thread lower scheduling priority means the OS
             // favors those over the encoder on a contended CPU instead of the other way around.
-            _encoderThread = new Thread(EncoderLoop)
+            // A take keeps its loop for its whole life (a Thread cannot switch bodies): a spanning
+            // take dragged onto one monitor stays spanning with one slot.
+            _encoderThread = new Thread(spanning ? new ThreadStart(EncoderLoopSpanning) : EncoderLoop)
             {
                 IsBackground = true,
                 Name = "RoeSnip-Recording-Encoder",
@@ -369,7 +447,8 @@ public sealed class RecordingSession
 
             _captureStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
             SetPhase(Phase.Capturing);
-            FileLog.Write($"RoeSnip: recording capture started ({_format}, {_selectionPx.Width}x{_selectionPx.Height}, {_targetFps}fps)");
+            FileLog.Write($"RoeSnip: recording capture started ({_format}, {_selectionPx.Width}x{_selectionPx.Height}, {_targetFps}fps, " +
+                $"{intersecting.Count} monitor(s){(spanning ? " [spanning]" : "")})");
         }
         catch (Exception ex)
         {
@@ -377,6 +456,14 @@ public sealed class RecordingSession
             _notifier?.ShowError($"Failed to start recording: {ex.Message}");
 
             try { _recorder?.Dispose(); } catch { /* best-effort */ }
+            if (_span is { } failed)
+            {
+                foreach (var r in failed.Recorders)
+                {
+                    try { r.Stop(); r.Dispose(); } catch { /* best-effort */ }
+                }
+                _span = null;
+            }
             try { _audio?.Dispose(); } catch { /* best-effort */ }
             try { _encoder?.Dispose(); } catch { /* best-effort */ }
             try { if (_tempPath is not null && File.Exists(_tempPath)) File.Delete(_tempPath); } catch { /* best-effort */ }
@@ -393,13 +480,188 @@ public sealed class RecordingSession
     /// alive so Resume can continue it). Size never changes mid-take.</summary>
     public void UpdateSelection(RectPhysical newSelectionPx)
     {
-        if (_phase == Phase.Setup && _recorder is null)
+        if (_phase == Phase.Setup && _recorder is null && _span is null)
         {
             _selectionPx = newSelectionPx; // Setup resizes too; the take is sized at Start
             return;
         }
         _selectionPx = RectPhysical.FromSize(newSelectionPx.Left, newSelectionPx.Top, _selectionPx.Width, _selectionPx.Height);
-        _recorder?.SetOrigin(_selectionPx.Left, _selectionPx.Top);
+        var selectionAbs = ToAbsolute(_selectionPx);
+
+        if (_span is { } span)
+        {
+            OnSpanningRegionMoved(selectionAbs, span);
+            return;
+        }
+        var recorder = _recorder;
+        if (recorder is null)
+        {
+            return;
+        }
+
+        // Still on its monitor: slide. Mostly on another one: hand the take over to it (snap, not
+        // split - a take only spans when it starts spanning). Otherwise (a gap, or a sliver over a
+        // seam) the source's own clamp keeps the crop on its monitor.
+        var dest = MultiMonitorRecording.Contains(_captureMonitor.BoundsPx, selectionAbs) || !CanLeaveMonitor
+            ? null
+            : MultiMonitorRecording.FindOwningMonitor(selectionAbs, _allMonitors);
+        if (dest is null || dest.DeviceName == _captureMonitor.DeviceName)
+        {
+            var rel = MultiMonitorRecording.ToMonitorRelative(selectionAbs, _captureMonitor);
+            recorder.SetOrigin(rel.Left, rel.Top);
+            return;
+        }
+        HandoffToMonitor(dest, selectionAbs);
+    }
+
+    /// <summary>Moves a single-recorder take onto <paramref name="dest"/>: the region is clamped onto
+    /// it, a new recorder starts there and is published BEFORE the old one stops, so the encoder
+    /// loop reads the old channel's completion as a swap, not the end of the take. A failed start
+    /// keeps the old recorder. UI thread.</summary>
+    private void HandoffToMonitor(MonitorInfo dest, RectPhysical desiredAbs)
+    {
+        var clamped = MultiMonitorRecording.ClampToMonitor(desiredAbs, dest);
+        RegionRecorder next;
+        try
+        {
+            next = new RegionRecorder(dest, MultiMonitorRecording.ToMonitorRelative(clamped, dest), _targetFps);
+            next.Faulted += OnRecorderFaulted;
+            next.Paused = _paused; // a handoff while reviewing must not start capturing
+            next.Start();
+        }
+        catch (Exception ex)
+        {
+            FileLog.Write($"RoeSnip: cross-monitor recording handoff to {dest.DeviceName} failed, staying on {_captureMonitor.DeviceName}: {ex.Message}");
+            return;
+        }
+
+        // Per-monitor tone map for the new monitor, never blended with the old one's.
+        _fixedToneMapOpts = ComputeFixedToneMapOpts(dest);
+        string from = _captureMonitor.DeviceName;
+        var old = _recorder;
+        _captureMonitor = dest;
+        Volatile.Write(ref _recorder, next);
+        _selectionPx = ToAnchorRelative(clamped);
+        old?.Stop();
+        old?.Dispose();
+        SelectionAdjusted?.Invoke(_selectionPx);
+        FileLog.Write($"RoeSnip: recording handed off {from} -> {dest.DeviceName} at ({clamped.Left},{clamped.Top}), size {clamped.Width}x{clamped.Height}");
+    }
+
+    private void StartSpanningRecorders(RectPhysical selectionAbs, IReadOnlyList<MonitorInfo> intersecting)
+    {
+        var slots = SpanningCanvasCompositor.BuildSlots(selectionAbs, intersecting, ComputeFixedToneMapOpts);
+        var recorders = StartRecorders(slots); // throws after stopping whatever started
+        Volatile.Write(ref _span, new SpanningTopology(slots, recorders));
+    }
+
+    /// <summary>One started recorder per slot, carrying the session's pause state; on any failure
+    /// stops the ones already started and rethrows - never a half-built set.</summary>
+    private RegionRecorder[] StartRecorders(SpanningCanvasCompositor.MonitorSlot[] slots)
+    {
+        var recorders = new RegionRecorder[slots.Length];
+        try
+        {
+            for (int i = 0; i < slots.Length; i++)
+            {
+                recorders[i] = new RegionRecorder(slots[i].Monitor, slots[i].MonitorRelativeCrop, _targetFps);
+                recorders[i].Faulted += OnRecorderFaulted;
+                recorders[i].Paused = _paused;
+            }
+            foreach (var r in recorders)
+            {
+                r.Start();
+            }
+            return recorders;
+        }
+        catch
+        {
+            foreach (var r in recorders)
+            {
+                if (r is null) continue;
+                try { r.Stop(); r.Dispose(); } catch { /* best-effort */ }
+            }
+            throw;
+        }
+    }
+
+    /// <summary>A spanning take moved: same monitors and crop sizes slide the sources in place;
+    /// anything else rebuilds them once the drag settles (150 ms debounce - new sources per monitor
+    /// are the costliest step, and a drag reports many moves a second). A region in a gap stays put.</summary>
+    private void OnSpanningRegionMoved(RectPhysical selectionAbs, SpanningTopology span)
+    {
+        var intersecting = MultiMonitorRecording.IntersectingMonitors(selectionAbs, _allMonitors);
+        if (intersecting.Count == 0)
+        {
+            return;
+        }
+        if (SpanningCanvasCompositor.SameMonitorSet(intersecting, span.Slots)
+            && SpanningCanvasCompositor.TrySlide(selectionAbs, span.Slots) is { } slid)
+        {
+            for (int i = 0; i < slid.Length; i++)
+            {
+                span.Recorders[i].SetOrigin(slid[i].MonitorRelativeCrop.Left, slid[i].MonitorRelativeCrop.Top);
+            }
+            Volatile.Write(ref _span, span with { Slots = slid });
+            return;
+        }
+        _pendingSpanSelectionAbs = selectionAbs;
+        _pendingSpanMonitors = intersecting;
+        if (_spanRebuildDebounce is null)
+        {
+            _spanRebuildDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+            _spanRebuildDebounce.Tick += (_, _) => RebuildSpanningRecorders();
+        }
+        _spanRebuildDebounce.Stop();
+        _spanRebuildDebounce.Start();
+    }
+
+    /// <summary>New recorders for the settled geometry, published before the old set stops (the
+    /// encoder loop resyncs by reference). A failure keeps the old set. UI thread.</summary>
+    private void RebuildSpanningRecorders()
+    {
+        _spanRebuildDebounce?.Stop();
+        if (_pendingSpanMonitors is not { } intersecting || _span is not { } old)
+        {
+            return; // the take ended, or nothing pending
+        }
+        _pendingSpanMonitors = null;
+        var selectionAbs = _pendingSpanSelectionAbs;
+        SpanningCanvasCompositor.MonitorSlot[] slots;
+        RegionRecorder[] recorders;
+        try
+        {
+            slots = SpanningCanvasCompositor.BuildSlots(selectionAbs, intersecting, ComputeFixedToneMapOpts);
+            recorders = StartRecorders(slots);
+        }
+        catch (Exception ex)
+        {
+            FileLog.Write($"RoeSnip: spanning recording topology rebuild failed, staying on the previous monitor set: {ex.Message}");
+            return;
+        }
+        Volatile.Write(ref _span, new SpanningTopology(slots, recorders));
+        foreach (var r in old.Recorders)
+        {
+            r.Stop();
+            r.Dispose();
+        }
+        FileLog.Write($"RoeSnip: spanning recording topology rebuilt at ({selectionAbs.Left},{selectionAbs.Top}) " +
+            $"{selectionAbs.Width}x{selectionAbs.Height}, {recorders.Length} monitor(s)");
+    }
+
+    private void SetRecordersPaused(bool paused)
+    {
+        if (_recorder is { } recorder)
+        {
+            recorder.Paused = paused;
+        }
+        if (_span is { } span)
+        {
+            foreach (var r in span.Recorders)
+            {
+                r.Paused = paused;
+            }
+        }
     }
 
     public void Pause()
@@ -410,7 +672,7 @@ public sealed class RecordingSession
         }
         _pauseStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
         _paused = true;
-        if (_recorder is not null) _recorder.Paused = true;
+        SetRecordersPaused(true);
         PausedChanged?.Invoke(true);
     }
 
@@ -428,7 +690,7 @@ public sealed class RecordingSession
         }
         _pausedTicks += System.Diagnostics.Stopwatch.GetTimestamp() - _pauseStartTicks;
         _paused = false;
-        if (_recorder is not null) _recorder.Paused = false;
+        SetRecordersPaused(false);
         PausedChanged?.Invoke(false);
 
         if (_phase == Phase.Reviewing)
@@ -463,15 +725,30 @@ public sealed class RecordingSession
     /// when the encoder thread had to be abandoned.</summary>
     private bool HardStopCaptureIfNeeded()
     {
-        if (_recorder is null)
+        if (_recorder is null && _span is null)
         {
             return true; // nothing capturing
         }
 
+        _spanRebuildDebounce?.Stop(); // no rebuild against a set being torn down
+        _pendingSpanMonitors = null;
+
         _audio?.Dispose();
         _audio = null;
 
-        _recorder.Stop();
+        // Stopping completes the channels; the encoder loop ends once the set it reads is complete
+        // and still the published one.
+        if (_span is { } span)
+        {
+            foreach (var r in span.Recorders)
+            {
+                r.Stop();
+            }
+        }
+        else
+        {
+            _recorder!.Stop();
+        }
 
         bool joined = _encoderThread!.Join(TimeSpan.FromSeconds(5));
         if (!joined)
@@ -482,7 +759,15 @@ public sealed class RecordingSession
 
         _encoder?.Dispose();
         _encoder = null;
-        _recorder.Dispose();
+        if (_span is { } stopped)
+        {
+            foreach (var r in stopped.Recorders)
+            {
+                r.Dispose();
+            }
+            _span = null;
+        }
+        _recorder?.Dispose();
         _recorder = null;
         return true;
     }
@@ -505,7 +790,7 @@ public sealed class RecordingSession
         {
             _pauseStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
             _paused = true;
-            if (_recorder is not null) _recorder.Paused = true;
+            SetRecordersPaused(true);
         }
 
         // Release the microphone/loopback for the review span (a review can last minutes and must
@@ -802,9 +1087,7 @@ public sealed class RecordingSession
         // user wants back on the clipboard after a share is the URL, which the presenter owns.
         AwaitAnotherTakeChoice("Uploading this take. Record another from this area?", finishedTakePath: null);
 
-        // _monitor is readonly on this port (no cross-monitor handoff mid-take), so unlike the WPF
-        // app's RequestShare this needs no local captured before rearming.
-        return new RecordingShareHandoff(tempPath, _format, fileName, contentType, _monitor);
+        return new RecordingShareHandoff(tempPath, _format, fileName, contentType, CaptureMonitor);
     }
 
     private void CleanupTempFile()
@@ -832,6 +1115,7 @@ public sealed class RecordingSession
             return;
         }
         FileLog.Write($"RoeSnip: recording session ending (saved={finalPath is not null})");
+        _spanRebuildDebounce?.Stop();
         NoteKeptFailedUpload();
         AwaitingAnotherTakeChoice = false;
         FinishedTakePath = null;
@@ -854,8 +1138,10 @@ public sealed class RecordingSession
     private void EncoderLoop()
     {
         double freq = System.Diagnostics.Stopwatch.Frequency;
-        var reader = _recorder!.Frames;
+        var recorder = Volatile.Read(ref _recorder)!;
+        var reader = recorder.Frames;
         int framesWritten = 0;
+        var pacing = new RecordingPacingStats(_targetFps);
         // Epoch is the FIRST frame actually dequeued here, not an independent Stopwatch sample taken
         // on this thread's own first line - RegionRecorder.Start() (and thus frame production)
         // begins before this thread is even created/scheduled/JITed, so a timestamp sampled here
@@ -892,12 +1178,25 @@ public sealed class RecordingSession
                 }
                 if (!waitTask.Result)
                 {
-                    break; // the channel completed - real end of take (no handoff feature in this item)
+                    // Completed: a real stop leaves _recorder as it is until this thread is joined;
+                    // a handoff publishes the new recorder before stopping the old one.
+                    var live = Volatile.Read(ref _recorder);
+                    if (live is null || ReferenceEquals(live, recorder))
+                    {
+                        break;
+                    }
+                    recorder = live;
+                    reader = live.Frames;
+                    prevRaw?.Dispose(); // never compare across monitors
+                    prevRaw = null;
+                    waitTask = reader.WaitToReadAsync().AsTask();
+                    continue;
                 }
 
                 while (reader.TryRead(out var queued))
                 {
                     var frame = queued.Frame;
+                    pacing.Source(queued.Source);
                     bool frameKeptAsRawBaseline = false;
                     try
                     {
@@ -908,6 +1207,7 @@ public sealed class RecordingSession
 
                         if (prevRaw is not null && RawFrameEquality.RawFramesEqual(prevRaw, frame))
                         {
+                            pacing.Duplicate();
                             continue; // crop unchanged (monitor was dirty elsewhere) - skip pre-tone-map
                         }
 
@@ -925,6 +1225,7 @@ public sealed class RecordingSession
                             if (mp4Tonemap is null || mp4Tonemap.Length != mp4Len) mp4Tonemap = new byte[mp4Len];
                             var sdr = RoeSnip.Core.Imaging.SdrImage.FromCapturedFrame(frame, _fixedToneMapOpts, mp4Tonemap);
                             _encoder!.WriteFrame(sdr, timestamp100ns);
+                            pacing.Emit(timestamp100ns);
                         }
                         else
                         {
@@ -948,6 +1249,11 @@ public sealed class RecordingSession
                             if (_encoder!.WriteFrame(encodeSource, timestamp100ns))
                             {
                                 gifUseA = !gifUseA; // harmless housekeeping only
+                                pacing.Emit(timestamp100ns);
+                            }
+                            else
+                            {
+                                pacing.Duplicate(); // within the GIF tolerance of the shown frame
                             }
                         }
 
@@ -975,25 +1281,225 @@ public sealed class RecordingSession
         finally
         {
             FileLog.Write($"RoeSnip: encoder loop exiting, {framesWritten} frame(s) processed");
+            FileLog.Write("RoeSnip: " + pacing.Summary());
             prevRaw?.Dispose();
+            FinishEncoder(freq, epochTicks);
+        }
+    }
 
-            try { DrainAudio(freq, epochTicks); }
-            catch (Exception ex) { FileLog.Write($"RoeSnip: final audio drain failed: {ex}"); }
+    /// <summary>Final audio drain, then finalize with the take's stop moment on the pause-adjusted
+    /// clock so the LAST frame's delay (GIF) covers the static tail the user held before stopping;
+    /// MP4 ignores the timestamp (see IVideoEncoder.FinishAsync).</summary>
+    private void FinishEncoder(double freq, long? epochTicks)
+    {
+        try { DrainAudio(freq, epochTicks); }
+        catch (Exception ex) { FileLog.Write($"RoeSnip: final audio drain failed: {ex}"); }
 
-            // Finalize with the take's stop moment on the pause-adjusted clock so the LAST frame's
-            // delay (GIF) covers the static tail the user held before stopping; MP4 ignores the
-            // timestamp argument entirely (see IVideoEncoder.FinishAsync's own doc comment).
-            long now = System.Diagnostics.Stopwatch.GetTimestamp();
-            long pausedTotal = Volatile.Read(ref _pausedTicks);
-            if (_paused)
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        long pausedTotal = Volatile.Read(ref _pausedTicks);
+        if (_paused)
+        {
+            pausedTotal += now - Volatile.Read(ref _pauseStartTicks); // stopped mid-pause
+        }
+        long endTicks = now - pausedTotal;
+        // Same domain the frames were fed in: 100 ns since the first frame.
+        long? end = epochTicks is long e ? (long)((endTicks - e) / freq * 10_000_000.0) : null;
+        try { _encoder?.FinishAsync(end).GetAwaiter().GetResult(); }
+        catch (Exception ex) { FileLog.Write($"RoeSnip: recording finalize failed: {ex}"); }
+    }
+
+    /// <summary>Spanning take (WPF EncoderLoopSpanning): N sources on N unsynchronised presentation
+    /// clocks, so this loop runs its own 1/fps tick; each tick drains every source to its latest
+    /// frame, composites the ones that changed into the canvas (a monitor with nothing new keeps its
+    /// sub-rect) and emits the canvas stamped with the newest contributing crop's presented time.
+    /// It re-reads <see cref="_span"/> every tick (a drag publishes new slots or a new recorder set)
+    /// and ends once every recorder of the published set has completed.</summary>
+    private void EncoderLoopSpanning()
+    {
+        double freq = System.Diagnostics.Stopwatch.Frequency;
+        long interval = Math.Max(1, (long)(freq / Math.Max(1, _targetFps)));
+        var topology = Volatile.Read(ref _span)!;
+        var recorders = topology.Recorders;
+        var slots = topology.Slots;
+        // Size is fixed once capturing; read once here (the UI thread rewrites the struct on drags).
+        int canvasWidth = _selectionPx.Width, canvasHeight = _selectionPx.Height;
+        byte[] canvas = SpanningCanvasCompositor.CreateCanvas(canvasWidth, canvasHeight);
+        var canvasImage = new RoeSnip.Core.Imaging.SdrImage(canvasWidth, canvasHeight, canvas);
+        byte[]? gifScaledScratch = null;
+        RoeSnip.Core.Imaging.SdrImage? scaledImage = null;
+        byte[]?[] scratch = new byte[recorders.Length][];
+        var prevRaw = new CapturedFrame?[recorders.Length];
+        var flushTried = new bool[recorders.Length];
+        int framesWritten = 0;
+        var pacing = new RecordingPacingStats(_targetFps);
+        long? epochTicks = null;
+        long lastStamp = long.MinValue;
+        long nextDue = System.Diagnostics.Stopwatch.GetTimestamp();
+
+        try
+        {
+            while (true)
             {
-                pausedTotal += now - Volatile.Read(ref _pauseStartTicks); // stopped mid-pause
+                var live = Volatile.Read(ref _span);
+                if (live is null)
+                {
+                    break;
+                }
+                if (!ReferenceEquals(live.Recorders, recorders))
+                {
+                    // New recorder set: carry per-monitor state over by monitor, drop the rest.
+                    var newScratch = new byte[live.Slots.Length][];
+                    var newPrev = new CapturedFrame?[live.Slots.Length];
+                    var newFlush = new bool[live.Slots.Length];
+                    for (int i = 0; i < live.Slots.Length; i++)
+                    {
+                        int old = Array.FindIndex(slots, s => s.Monitor.DeviceName == live.Slots[i].Monitor.DeviceName);
+                        if (old >= 0)
+                        {
+                            newScratch[i] = scratch[old];
+                            newPrev[i] = prevRaw[old];
+                            prevRaw[old] = null;
+                            newFlush[i] = flushTried[old];
+                        }
+                    }
+                    foreach (var stale in prevRaw)
+                    {
+                        stale?.Dispose();
+                    }
+                    (scratch, prevRaw, flushTried, recorders) = (newScratch, newPrev, newFlush, live.Recorders);
+                }
+                if (!ReferenceEquals(live.Slots, slots))
+                {
+                    // Moved sub-rects: a gap must not keep old pixels, and a slot whose place in the
+                    // canvas changed must be redrawn even if its crop is byte-identical.
+                    for (int i = 0; i < live.Slots.Length; i++)
+                    {
+                        int old = Array.FindIndex(slots, s => s.Monitor.DeviceName == live.Slots[i].Monitor.DeviceName);
+                        if (old < 0 || slots[old].CanvasSubRect != live.Slots[i].CanvasSubRect)
+                        {
+                            prevRaw[i]?.Dispose();
+                            prevRaw[i] = null;
+                        }
+                    }
+                    SpanningCanvasCompositor.FillGaps(canvas, canvasWidth, canvasHeight, live.Slots);
+                    slots = live.Slots;
+                }
+
+                long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                if (now < nextDue)
+                {
+                    DrainAudio(freq, epochTicks); // audio keeps flowing while the screen is still
+                    Thread.Sleep(2);
+                    continue;
+                }
+                nextDue = Math.Max(nextDue + interval, now - interval);
+
+                bool anyComposited = false, allCompleted = true;
+                long newestTicks = 0;
+                for (int i = 0; i < recorders.Length; i++)
+                {
+                    var reader = recorders[i].Frames;
+                    allCompleted &= reader.Completion.IsCompleted;
+                    CapturedFrame? latest = null;
+                    long latestTicks = 0;
+                    while (reader.TryRead(out var queued))
+                    {
+                        latest?.Dispose();
+                        latest = queued.Frame;
+                        latestTicks = queued.TimestampTicks;
+                        pacing.Source(queued.Source);
+                    }
+                    if (latest is null && prevRaw[i] is null && !flushTried[i])
+                    {
+                        // Never drawn yet: push a stuck first frame out once (static monitor).
+                        flushTried[i] = true;
+                        if (recorders[i].TryFlushPendingInitialFrame())
+                        {
+                            while (reader.TryRead(out var queued))
+                            {
+                                latest?.Dispose();
+                                latest = queued.Frame;
+                                latestTicks = queued.TimestampTicks;
+                            }
+                        }
+                    }
+                    if (latest is null)
+                    {
+                        continue;
+                    }
+
+                    bool kept = false;
+                    try
+                    {
+                        if (prevRaw[i] is { } prev && RawFrameEquality.RawFramesEqual(prev, latest))
+                        {
+                            pacing.Duplicate();
+                            continue;
+                        }
+                        SpanningCanvasCompositor.CompositeSlot(canvas, canvasWidth, canvasHeight, slots[i], latest, ref scratch[i]);
+                        anyComposited = true;
+                        newestTicks = Math.Max(newestTicks, latestTicks);
+                        prevRaw[i]?.Dispose();
+                        prevRaw[i] = latest;
+                        kept = true;
+                    }
+                    finally
+                    {
+                        if (!kept)
+                        {
+                            latest.Dispose();
+                        }
+                    }
+                }
+
+                if (anyComposited)
+                {
+                    long effective = SpanningCanvasCompositor.StampFor(newestTicks, now, Volatile.Read(ref _pausedTicks), lastStamp);
+                    lastStamp = effective;
+                    epochTicks ??= effective;
+                    framesWritten++;
+                    long timestamp100ns = (long)((effective - epochTicks.Value) / freq * 10_000_000.0);
+                    var encodeSource = canvasImage;
+                    if (_format == RecordingFormat.Gif && _gifRenderScale < 1.0)
+                    {
+                        gifScaledScratch ??= new byte[_gifCanvasWidth * 4 * _gifCanvasHeight];
+                        scaledImage ??= new RoeSnip.Core.Imaging.SdrImage(_gifCanvasWidth, _gifCanvasHeight, gifScaledScratch);
+                        GifRegionDownsample.BoxDownsample(canvas, canvasWidth, canvasHeight, gifScaledScratch, _gifCanvasWidth, _gifCanvasHeight);
+                        encodeSource = scaledImage;
+                    }
+                    if (_encoder!.WriteFrame(encodeSource, timestamp100ns) || _format == RecordingFormat.Mp4)
+                    {
+                        pacing.Emit(timestamp100ns);
+                    }
+                    else
+                    {
+                        pacing.Duplicate(); // within the GIF tolerance of the shown frame
+                    }
+                }
+
+                DrainAudio(freq, epochTicks);
+
+                // A rebuild can publish a new set and stop this one within this iteration: end only
+                // when the set just drained is still the published one.
+                if (allCompleted && ReferenceEquals(Volatile.Read(ref _span), live))
+                {
+                    break;
+                }
             }
-            long endTicks = now - pausedTotal;
-            // Same domain the frames were fed in: 100 ns since the first frame.
-            long? end = epochTicks is long e ? (long)((endTicks - e) / freq * 10_000_000.0) : null;
-            try { _encoder?.FinishAsync(end).GetAwaiter().GetResult(); }
-            catch (Exception ex) { FileLog.Write($"RoeSnip: recording finalize failed: {ex}"); }
+        }
+        catch (Exception ex)
+        {
+            FileLog.Write($"RoeSnip: spanning recording encoder failed mid-session after {framesWritten} frame(s): {ex}");
+        }
+        finally
+        {
+            FileLog.Write($"RoeSnip: spanning encoder loop exiting, {framesWritten} frame(s) processed");
+            FileLog.Write("RoeSnip: " + pacing.Summary());
+            foreach (var f in prevRaw)
+            {
+                f?.Dispose();
+            }
+            FinishEncoder(freq, epochTicks);
         }
     }
 

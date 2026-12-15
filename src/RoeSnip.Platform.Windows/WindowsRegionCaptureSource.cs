@@ -77,7 +77,7 @@ public sealed class WindowsRegionCaptureSource : IRegionCaptureSource
     private Format? _stagingFormat; // set once, when the ring textures are first created
     private int _ringWriteIndex;    // next slot CopySubresourceRegion writes into
     private long _copyCount;        // total copies issued this session; copy #0 has no prior slot to read
-    private long _nextDueTimestamp; // Stopwatch ticks - schedule-based throttle, see OnFrameArrived
+    private PresentedFrameSchedule _schedule; // guarded by _gpuLock, see OnFrameArrived
     private int _disposed;
 
     /// <summary>Set/cleared by RecordingController on the UI thread. While true, OnFrameArrived
@@ -94,7 +94,7 @@ public sealed class WindowsRegionCaptureSource : IRegionCaptureSource
         _regionWidth = selectionPx.Width;
         _regionHeight = selectionPx.Height;
         _originPacked = Pack(selectionPx.Left, selectionPx.Top);
-        _minIntervalTicks = System.Diagnostics.Stopwatch.Frequency / Math.Max(1, targetFps);
+        _schedule = new PresentedFrameSchedule(Math.Max(1, targetFps), System.Diagnostics.Stopwatch.Frequency);
         _queue = Channel.CreateBounded<RegionCaptureFrame>(new BoundedChannelOptions(3)
         {
             FullMode = BoundedChannelFullMode.DropOldest, // never block the WGC callback thread
@@ -102,8 +102,6 @@ public sealed class WindowsRegionCaptureSource : IRegionCaptureSource
             SingleWriter = true,
         }, static dropped => dropped.Frame.Dispose());
     }
-
-    private readonly long _minIntervalTicks; // schedule-throttle interval, see OnFrameArrived
 
     private static long Pack(int left, int top) => ((long)left << 32) | (uint)top;
 
@@ -159,6 +157,7 @@ public sealed class WindowsRegionCaptureSource : IRegionCaptureSource
 
             if (Paused)
             {
+                _schedule.Restart();
                 return; // paused take - no GPU readback, no frame enters the queue
             }
 
@@ -168,17 +167,16 @@ public sealed class WindowsRegionCaptureSource : IRegionCaptureSource
                 return;
             }
 
-            // Schedule-based throttle, NOT a since-last-forward gate - see RecordingSchedule's own
-            // doc comment (this class inlines the same math rather than holding a RecordingSchedule
-            // instance, since the throttle state must live inside THIS lock alongside the ring
-            // bookkeeping it gates).
+            // Selected and stamped on the frame's own QPC present time (SystemRelativeTime), not the
+            // callback time - see PresentedFrameSchedule. State lives inside this lock with the ring.
             long now = System.Diagnostics.Stopwatch.GetTimestamp();
-            long due = _nextDueTimestamp;
-            if (now < due)
+            long presented = (long)(frame.SystemRelativeTime.Ticks * (System.Diagnostics.Stopwatch.Frequency / 1e7));
+            _schedule.Observe(presented, now); // WGC calls back once per presented frame
+            if (!_schedule.IsDue(presented, now))
             {
                 return; // throttled - frame.Dispose() via the using above, no GPU work done
             }
-            _nextDueTimestamp = Math.Max(due + _minIntervalTicks, now - _minIntervalTicks);
+            long stamp = _schedule.Accept(presented, now);
 
             try
             {
@@ -207,7 +205,7 @@ public sealed class WindowsRegionCaptureSource : IRegionCaptureSource
                 // finish that earlier copy, so its Map call doesn't block.
                 int writeSlot = _ringWriteIndex;
                 context.CopySubresourceRegion(_stagingRing[writeSlot], 0, 0, 0, 0, surfaceTexture, 0, box);
-                _stagingTimestamps[writeSlot] = now;
+                _stagingTimestamps[writeSlot] = stamp;
                 long thisCopyIndex = _copyCount++;
                 _ringWriteIndex = (writeSlot + 1) % StagingRingSize;
 
@@ -225,6 +223,30 @@ public sealed class WindowsRegionCaptureSource : IRegionCaptureSource
                 // process outright. Hand the failure to the owner instead, which stops the recording
                 // cleanly with whatever was already captured.
                 Faulted?.Invoke(ex);
+            }
+        }
+    }
+
+    /// <summary>Spanning takes: WGC fires only on change, and copy #0 is read back only on the next
+    /// callback, so a static monitor would never show. Reads that first slot now (once per source,
+    /// the caller tracks the attempt). Port of the WPF RegionRecorder's method.</summary>
+    public bool TryFlushPendingInitialFrame()
+    {
+        lock (_gpuLock)
+        {
+            if (Volatile.Read(ref _disposed) != 0 || _copyCount != 1 || _stagingFormat is not { } format)
+            {
+                return false;
+            }
+            try
+            {
+                ReadRingSlot(0, format, _resources.D3dDevice.ImmediateContext);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                FileLog.Write($"RoeSnip: initial-frame flush failed (non-fatal): {ex.Message}");
+                return false;
             }
         }
     }
@@ -253,7 +275,7 @@ public sealed class WindowsRegionCaptureSource : IRegionCaptureSource
 
             var cropped = new CapturedFrame(
                 frameFormat, w, h, stride, pixels, _monitor, sdrWhiteInBufferUnits: _monitor.SdrWhiteNits / 80.0);
-            if (!_queue.Writer.TryWrite(new RegionCaptureFrame(cropped, _stagingTimestamps[slot])))
+            if (!_queue.Writer.TryWrite(new RegionCaptureFrame(cropped, _stagingTimestamps[slot], _schedule.Pacing)))
             {
                 cropped.Dispose(); // writer already completed (Stop() raced us) - drop it
             }

@@ -44,25 +44,20 @@ public sealed class SelectionAdorner : FrameworkElement
 {
     private const double HandleHitPaddingPx = 7.0;
 
-    // Two-tone border: a dark under-stroke gives contrast on light content, light dashes ride on
-    // top - a neutral, non-garish alternative to the old solid cyan line (user feedback). Frozen
-    // so WPF can share them across renders. Widths are in DIPs (this is view-layer chrome).
+    // Two-tone border, colours from Core SelectionFrame (shared with the recording outline).
     // Internal (not private): Magnifier reuses these exact frozen instances to draw the loupe's
-    // selection-border preview, so the preview is unambiguously "this is the crop edge" rather than
-    // a new, invented style - see docs/architecture.md "Overlay".
-    internal static readonly Pen BorderUnderPen = CreateFrozenPen(Color.FromArgb(0xB0, 0x00, 0x00, 0x00), 1.0, null);
+    // selection-border preview - see docs/architecture.md "Overlay".
+    internal static readonly Pen BorderUnderPen = CreateFrozenPen(
+        RoeSnip.Core.Overlay.SelectionFrame.UnderArgb, RoeSnip.Core.Overlay.SelectionFrame.LineDip, null);
     internal static readonly Pen BorderDashPen = CreateFrozenPen(
-        Color.FromArgb(0xFF, 0xDC, 0xDC, 0xE0), 1.0, new DashStyle(new double[] { 3, 3 }, 0));
-    private static readonly Pen CornerUnderPen = CreateFrozenPen(Color.FromArgb(0xC0, 0x00, 0x00, 0x00), 3.0, null);
-    private static readonly Pen CornerPen = CreateFrozenPen(Color.FromArgb(0xFF, 0xF5, 0xF5, 0xF8), 2.0, null);
+        RoeSnip.Core.Overlay.SelectionFrame.DashArgb, RoeSnip.Core.Overlay.SelectionFrame.LineDip,
+        new DashStyle(new[] { RoeSnip.Core.Overlay.SelectionFrame.DashDip, RoeSnip.Core.Overlay.SelectionFrame.DashDip }, 0));
 
-    private const double CornerArmDip = 13.0; // length of each corner-bracket arm
+    private static readonly Brush BadgeBackground = SelectionFrameRenderer.BrushOf(RoeSnip.Core.Overlay.SelectionFrame.BadgeBackgroundArgb);
 
-    private static readonly Brush BadgeBackground = new SolidColorBrush(Color.FromArgb(0xD0, 0x10, 0x10, 0x12));
-
-    private static Pen CreateFrozenPen(Color color, double thickness, DashStyle? dash)
+    private static Pen CreateFrozenPen(uint argb, double thickness, DashStyle? dash)
     {
-        var pen = new Pen(new SolidColorBrush(color), thickness)
+        var pen = new Pen(SelectionFrameRenderer.BrushOf(argb), thickness)
         {
             StartLineCap = PenLineCap.Flat,
             EndLineCap = PenLineCap.Flat,
@@ -175,17 +170,15 @@ public sealed class SelectionAdorner : FrameworkElement
 
         var dipRect = new Rect(r.Left / sx, r.Top / sy, Math.Max(0, r.Width / sx), Math.Max(0, r.Height / sy));
 
-        // Snap to the pixel grid so a 1px line stays crisp (a half-pixel line renders as a 2px
-        // blurry gray smear otherwise).
-        var edgeRect = new Rect(
-            Math.Round(dipRect.Left) + 0.5, Math.Round(dipRect.Top) + 0.5,
-            Math.Max(0, Math.Round(dipRect.Width) - 1), Math.Max(0, Math.Round(dipRect.Height) - 1));
-
-        // Dark under-stroke first, light dashes on top: reads on any background, no garish color.
-        dc.DrawRectangle(null, BorderUnderPen, edgeRect);
-        dc.DrawRectangle(null, BorderDashPen, edgeRect);
-
-        DrawCornerBrackets(dc, edgeRect, RealEdges);
+        // The recording outline's frame (Core SelectionFrame, whole physical pixels): outside the
+        // selected pixels, inside only on an edge flush with this window. Corner brackets only where
+        // both edges are real (a spanning slice's monitor clip has no handle).
+        RoeSnip.Core.Capture.RectPhysical? room = ActualWidth > 0 && ActualHeight > 0
+            ? new RoeSnip.Core.Capture.RectPhysical(0, 0, (int)Math.Round(ActualWidth * sx), (int)Math.Round(ActualHeight * sy))
+            : null; // sized to the window by OverlayWindow.SyncChromeSizes
+        var frame = RoeSnip.Core.Overlay.SelectionFrame.Compute(
+            SelectionFrameRenderer.ToCore(r), sx, (RoeSnip.Core.Overlay.SelectionEdges)(int)RealEdges, room);
+        SelectionFrameRenderer.Draw(dc, frame, sx, sy);
 
         if (SuppressBadge)
         {
@@ -207,50 +200,5 @@ public sealed class SelectionAdorner : FrameworkElement
         var badgeRect = new Rect(Math.Max(0, badgeX), badgeY, formatted.Width + badgePad * 2, formatted.Height + badgePad * 2);
         dc.DrawRoundedRectangle(BadgeBackground, null, badgeRect, 3.0, 3.0);
         dc.DrawText(formatted, new Point(badgeRect.Left + badgePad, badgeRect.Top + badgePad));
-    }
-
-    /// <summary>Solid white L-brackets at the four corners (dark under-stroke for contrast) - the
-    /// affordance that signals "resizable", replacing the old white square dots. The arms shrink
-    /// for tiny selections so they never overrun a small rect. Cross-monitor selection: a corner's
-    /// bracket is only drawn when BOTH of its edges are real (<paramref name="realEdges"/>) - a
-    /// corner sitting on a monitor-boundary clip has no handle to advertise (see RealEdges' own
-    /// doc comment), so drawing the bracket there would be a false "grab here" promise. The dashed
-    /// border itself (drawn by the caller before this) still marks that edge either way.</summary>
-    private static void DrawCornerBrackets(DrawingContext dc, Rect r, SelectionEdges realEdges)
-    {
-        double arm = Math.Min(CornerArmDip, Math.Min(r.Width, r.Height) / 2);
-        if (arm <= 1)
-        {
-            return; // selection too small for brackets; the dashed edge alone is enough
-        }
-
-        bool topLeftReal = (realEdges & (SelectionEdges.Left | SelectionEdges.Top)) == (SelectionEdges.Left | SelectionEdges.Top);
-        bool topRightReal = (realEdges & (SelectionEdges.Right | SelectionEdges.Top)) == (SelectionEdges.Right | SelectionEdges.Top);
-        bool bottomRightReal = (realEdges & (SelectionEdges.Right | SelectionEdges.Bottom)) == (SelectionEdges.Right | SelectionEdges.Bottom);
-        bool bottomLeftReal = (realEdges & (SelectionEdges.Left | SelectionEdges.Bottom)) == (SelectionEdges.Left | SelectionEdges.Bottom);
-
-        foreach (var pen in new[] { CornerUnderPen, CornerPen })
-        {
-            if (topLeftReal)
-            {
-                dc.DrawLine(pen, new Point(r.Left, r.Top), new Point(r.Left + arm, r.Top));
-                dc.DrawLine(pen, new Point(r.Left, r.Top), new Point(r.Left, r.Top + arm));
-            }
-            if (topRightReal)
-            {
-                dc.DrawLine(pen, new Point(r.Right, r.Top), new Point(r.Right - arm, r.Top));
-                dc.DrawLine(pen, new Point(r.Right, r.Top), new Point(r.Right, r.Top + arm));
-            }
-            if (bottomRightReal)
-            {
-                dc.DrawLine(pen, new Point(r.Right, r.Bottom), new Point(r.Right - arm, r.Bottom));
-                dc.DrawLine(pen, new Point(r.Right, r.Bottom), new Point(r.Right, r.Bottom - arm));
-            }
-            if (bottomLeftReal)
-            {
-                dc.DrawLine(pen, new Point(r.Left, r.Bottom), new Point(r.Left + arm, r.Bottom));
-                dc.DrawLine(pen, new Point(r.Left, r.Bottom), new Point(r.Left, r.Bottom - arm));
-            }
-        }
     }
 }

@@ -10,7 +10,8 @@ namespace RoeSnip.Core.Tests;
 /// SCKSNAP1 layout in Scksnap.swift byte for byte; these build the helper's bytes by hand.</summary>
 public class ScksnapProtocolTests
 {
-    private static byte[] Frame(uint displayId, int width, int height, uint source = 0, uint ageMs = 0, ulong sequence = 0)
+    private static byte[] Frame(uint displayId, int width, int height, uint source = 0, uint ageMs = 0, ulong sequence = 0,
+        ulong changeSequence = 0, uint changeAgeMs = 0)
     {
         int stride = width * 4;
         var bytes = new byte[96 + stride * height];
@@ -32,6 +33,8 @@ public class ScksnapProtocolTests
         BinaryPrimitives.WriteUInt32LittleEndian(span[68..], source);
         BinaryPrimitives.WriteUInt32LittleEndian(span[72..], ageMs);
         BinaryPrimitives.WriteUInt64LittleEndian(span[76..], sequence);
+        BinaryPrimitives.WriteUInt64LittleEndian(span[84..], changeSequence);
+        BinaryPrimitives.WriteUInt32LittleEndian(span[92..], changeAgeMs);
         for (int i = 96; i < bytes.Length; i++) bytes[i] = (byte)i;
         return bytes;
     }
@@ -99,7 +102,7 @@ public class ScksnapProtocolTests
     [Fact]
     public void ReadMessage_ParsesFramesStraightFromTheStream()
     {
-        var payload = FramesPayload(Frame(1, 3, 2, ScksnapProtocol.SourceStream, 42, 9), Frame(2, 1, 1));
+        var payload = FramesPayload(Frame(1, 3, 2, ScksnapProtocol.SourceStream, 42, 9, 7, 30), Frame(2, 1, 1));
         var stream = new MemoryStream(Response(11, ScksnapProtocol.StatusOk, payload));
 
         var message = ScksnapProtocol.ReadMessage(stream, id => id == 11);
@@ -119,6 +122,9 @@ public class ScksnapProtocolTests
         Assert.Equal(ScksnapProtocol.SourceStream, frames[0].Source);
         Assert.Equal(42u, frames[0].AgeMs);
         Assert.Equal(9ul, frames[0].Sequence);
+        Assert.Equal(7ul, frames[0].ChangeSequence);
+        Assert.Equal(30u, frames[0].ChangeAgeMs);
+        Assert.Equal(0ul, frames[1].ChangeSequence);
         Assert.Equal((byte)96, frames[0].Pixels[0]);
         Assert.Equal(24, frames[0].Pixels.Length);
         Assert.Equal(4, frames[1].Pixels.Length);
@@ -180,5 +186,56 @@ public class ScksnapProtocolTests
         BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(4), 2);
         BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(8), 10_000);
         Assert.Equal(new ScksnapStopSummary(300, 2, 10_000), ScksnapProtocol.ParseStop(payload));
+    }
+
+    [Fact]
+    public void EncodeCursor_IsDisplayThenKnownHash()
+    {
+        var bytes = ScksnapProtocol.EncodeCursor(69733248, 0xDEADBEEF);
+        Assert.Equal(69733248u, BinaryPrimitives.ReadUInt32LittleEndian(bytes));
+        Assert.Equal(0xDEADBEEFu, BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(4)));
+    }
+
+    [Fact]
+    public void ParseCursor_WithImage_ReadsPositionHotspotAndPixels()
+    {
+        var payload = new byte[21 + 2 * 1 * 4];
+        payload[0] = ScksnapProtocol.CursorOnDisplay | ScksnapProtocol.CursorImageFollows;
+        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(1), 640);
+        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(5), -3);
+        BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(9), 77);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(13), 2);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(15), 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(17), 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(19), 0);
+        payload[21 + 6] = 200; // second pixel, R
+
+        var cursor = ScksnapProtocol.ParseCursor(payload);
+        Assert.True(cursor.OnDisplay);
+        Assert.Equal((640, -3, 77u), (cursor.X, cursor.Y, cursor.Hash));
+        Assert.NotNull(cursor.Sprite);
+        Assert.Equal((2, 1, 1, 0), (cursor.Sprite!.Width, cursor.Sprite.Height, cursor.Sprite.HotspotX, cursor.Sprite.HotspotY));
+        Assert.Equal(200, cursor.Sprite.Bgra[6]);
+    }
+
+    [Fact]
+    public void ParseCursor_UnchangedImage_HasNoSprite()
+    {
+        var payload = new byte[13];
+        BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(9), 5);
+        var cursor = ScksnapProtocol.ParseCursor(payload);
+        Assert.False(cursor.OnDisplay);
+        Assert.Null(cursor.Sprite);
+        Assert.Equal(5u, cursor.Hash);
+    }
+
+    [Fact]
+    public void ParseCursor_TruncatedImage_Throws()
+    {
+        var payload = new byte[21];
+        payload[0] = ScksnapProtocol.CursorImageFollows;
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(13), 4);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(15), 4);
+        Assert.Throws<CaptureException>(() => ScksnapProtocol.ParseCursor(payload));
     }
 }

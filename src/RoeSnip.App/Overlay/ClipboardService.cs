@@ -51,18 +51,12 @@ public static class ClipboardService
         await CopyPngViaAvaloniaAsync(owner, pngBytes);
     }
 
-    /// <summary>Whether an image can reach the clipboard with NO window to own it - which is the
-    /// tray menu's situation when it puts the kept capture back (AppShell/TrayApp.cs). True on
-    /// Windows and macOS, where the copy hands the bytes to an OS-owned clipboard and is done;
-    /// false on X11, where the selection is served by its owning window for as long as another
-    /// client might paste it, so a windowless copy would evaporate the moment it was made.</summary>
-    public static bool CanCopyImageWithoutWindow => OperatingSystem.IsWindows() || OperatingSystem.IsMacOS();
-
-    /// <summary>The window-free half of <see cref="CopyImageAsync"/> - the same two platform paths,
-    /// which never used the owner in the first place. Guarded by
-    /// <see cref="CanCopyImageWithoutWindow"/>; callers must not offer the action where that is
-    /// false rather than call this and fail.</summary>
-    public static void CopyImageWithoutWindow(SdrImage image)
+    /// <summary>Copies an image with no visible window to own it - the tray menu's situation when it
+    /// puts the kept capture back (AppShell/TrayApp.cs). Windows and macOS hand the bytes to an
+    /// OS-owned clipboard. X11 (and XWayland) serves the selection from this process for as long as
+    /// another client might paste it; Avalonia's X11 clipboard is platform-wide, so any TopLevel's
+    /// Clipboard reaches it and a never-shown helper window supplies one.</summary>
+    public static async Task CopyImageFromResidentAsync(SdrImage image)
     {
         byte[] pngBytes = PngWriter.Encode(image);
 
@@ -77,9 +71,18 @@ public static class ClipboardService
             return;
         }
 
-        throw new PlatformNotSupportedException(
-            "This platform's clipboard is served by a window, so a copy needs one (see CanCopyImageWithoutWindow).");
+        await CopyPngViaAvaloniaAsync(ResidentClipboardOwner, pngBytes);
     }
+
+    private static Window? s_residentClipboardOwner;
+
+    // Created on first use (UI thread) and never shown or closed: it only lends a TopLevel.
+    private static Window ResidentClipboardOwner => s_residentClipboardOwner ??= new Window
+    {
+        ShowInTaskbar = false,
+        Width = 1,
+        Height = 1,
+    };
 
     /// <summary>Copies plain text (the color inspector / magnifier hex readout). Returns whether
     /// the copy succeeded - a transiently locked clipboard reports false, never throws.</summary>

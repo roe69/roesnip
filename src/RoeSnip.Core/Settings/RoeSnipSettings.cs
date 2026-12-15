@@ -7,8 +7,8 @@ namespace RoeSnip.Core.Settings;
 public sealed record RoeSnipSettings
 {
     public int SchemaVersion { get; init; } = 1;
-    public uint HotkeyModifiers { get; init; } = 0;
-    public uint HotkeyVirtualKey { get; init; } = 0x2C; // VK_SNAPSHOT; meaningful on Windows only
+    public uint HotkeyModifiers { get; init; } = HotkeyDefaults.Modifiers;
+    public uint HotkeyVirtualKey { get; init; } = HotkeyDefaults.VirtualKey; // PrintScreen; Cmd+Shift+2 on macOS
     public string SaveDirectory { get; init; } = DefaultSaveDirectory();
     public bool AutoSaveHdrCopy { get; init; } = false;
     public double? ToneMapKneeOverride { get; init; } = null;
@@ -24,9 +24,22 @@ public sealed record RoeSnipSettings
     /// when the hotkey moves off that key.</summary>
     public Dictionary<string, string> GnomeShellKeybindingBackup { get; init; } = new();
 
-    /// <summary>Linux: PrintScreen opens RoeSnip, clearing the desktop's own screenshot binding for
-    /// the hotkey. Off restores that binding and moves RoeSnip to Ctrl+PrintScreen.</summary>
+    /// <summary>Every OS: RoeSnip takes over the system screenshot key (Windows Snipping Tool's
+    /// PrintScreen, GNOME/KDE's Print bindings, macOS Cmd+Shift+3/4/5). Off restores the originals
+    /// and, where the system then holds the PrintScreen hotkey, moves RoeSnip to Ctrl+PrintScreen.</summary>
     public bool TakeOverSystemPrintScreen { get; init; } = true;
+
+    /// <summary>Windows: PrintScreenKeyForSnippingEnabled as it was before the takeover wrote 0
+    /// ("absent" or the number); null while nothing is taken over.</summary>
+    public string? PrintScreenSnippingBackup { get; init; } = null;
+
+    /// <summary>macOS: com.apple.symbolichotkeys entries RoeSnip disabled, id -> original entry
+    /// (XML plist dict, "" when the entry was absent).</summary>
+    public Dictionary<string, string> MacSymbolicHotkeyBackup { get; init; } = new();
+
+    /// <summary>KDE: Spectacle kglobalaccel actions RoeSnip changed, action id -> original keys
+    /// (Qt key codes, comma separated).</summary>
+    public Dictionary<string, string> KdeShortcutBackup { get; init; } = new();
 
     public bool InstantCaptureSetupShown { get; init; } = false; // Wayland: Settings opened once at "Allow instant capture"
     public bool InstantCaptureToastShown { get; init; } = false; // Wayland: the portal-screenshot hint toast shown once

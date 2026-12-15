@@ -1,28 +1,20 @@
 using System;
-using System.Threading.Tasks;
+using Avalonia.Threading;
 using RoeSnip.Core.Diagnostics;
 using RoeSnip.Core.Settings;
-using SharpHook;
 using SharpHook.Data;
 
 namespace RoeSnip.App.AppShell;
 
-/// <summary>Global capture hotkey via SharpHook's <see cref="TaskPoolGlobalHook"/>
-/// - the settings' HotkeyModifiers/HotkeyVirtualKey keep their Windows
-/// VK/MOD_* shapes; this class translates them to SharpHook's OS-independent
-/// key codes, so the same stored combination works on Windows, macOS (Accessibility permission
-/// required - surfaced by the failed-start log, not assumed) and X11 Linux. On Wayland the hook is
-/// never started (libuiohook is X11-only): <c>LinuxGlobalShortcuts</c> binds the hotkey
-/// through the GlobalShortcuts portal, or a GNOME custom keybinding running <c>RoeSnip capture</c>.
+/// <summary>Global capture hotkey. The settings' HotkeyModifiers/HotkeyVirtualKey keep their
+/// Windows VK/MOD_* shapes; each OS claims the combination so the focused app never sees the key,
+/// like the WPF app's RegisterHotKey: Windows RegisterHotKey, macOS Carbon RegisterEventHotKey (no
+/// Accessibility or Input Monitoring permission needed), X11 XGrabKey. A refused registration
+/// (another app owns the combination) leaves <see cref="IsRegistered"/> false. On Wayland
+/// <c>LinuxGlobalShortcuts</c> binds the hotkey through the GlobalShortcuts portal, or a GNOME
+/// custom keybinding running <c>RoeSnip capture</c>; those own the key themselves.
 ///
-/// This class is deliberately prompt-free, like the WPF original: the one-time
-/// PrintScreen/Snipping-Tool consent flow lives in TrayApp (which owns settings persistence); the
-/// settings handed to <see cref="Register"/> are expected to already be consent-resolved.
-///
-/// Unlike the WPF app's RegisterHotKey, a low-level hook observes rather than claims the key:
-/// registration "succeeding" is even weaker evidence of end-to-end delivery than RegisterHotKey
-/// was (nothing stops another app from also acting on the key), and the keystroke is NOT consumed.
-/// The only real verification is a human pressing the key and observing the overlay appear.</summary>
+/// Prompt-free: the system screenshot key takeover runs in TrayApp before <see cref="Register"/>.</summary>
 public sealed class HotkeyManager : IDisposable
 {
     public const uint ModAlt = 0x0001, ModControl = 0x0002, ModShift = 0x0004, ModWin = 0x0008;
@@ -31,11 +23,11 @@ public sealed class HotkeyManager : IDisposable
     private readonly Action _onHotkey;
     private readonly object _gate = new();
 
-    private TaskPoolGlobalHook? _hook;
-    private bool? _hookRunning; // null = not attempted yet; false = unavailable on this session
+    private IGlobalHotkey? _native;
+    private bool _nativeCreated;
+    private bool _registered;
     private volatile bool _armed;
     private volatile bool _unavailableOnWayland;
-    private KeyCode _keyCode;
     private uint _modifiers;
     private uint _vk;
 #if LINUX_BACKEND
@@ -48,9 +40,9 @@ public sealed class HotkeyManager : IDisposable
         _onHotkey = onHotkey;
     }
 
-    /// <summary>Best-effort "the hook is up and a combination is armed". Same caveat as the WPF
-    /// version's IsRegistered, but weaker still - see the class doc comment.</summary>
-    public bool IsRegistered => _armed && (_hookRunning == true || IsWaylandShortcutActive);
+    /// <summary>The OS accepted the grab (or a Wayland shortcut is active) and it is armed. Not
+    /// proof of delivery: a game in exclusive fullscreen or a low-level hook can still take the key.</summary>
+    public bool IsRegistered => _armed && (_registered || IsWaylandShortcutActive);
 
     /// <summary>True on a Wayland session where no shortcut reaches RoeSnip (no GlobalShortcuts
     /// portal, no GNOME fallback, or the bind was refused). TrayApp reads this to decide whether to
@@ -100,26 +92,30 @@ public sealed class HotkeyManager : IDisposable
         }
     }
 
-    /// <summary>(Re)arms the hotkey from the given (already consent-resolved) settings. Called
-    /// once at startup and again after SettingsWindow saves a hotkey change.</summary>
+    /// <summary>(Re)arms the hotkey from the given settings (takeover already applied). Called
+    /// once at startup and again after SettingsWindow saves a hotkey change or ends a key capture.</summary>
     public void Register(RoeSnipSettings settings)
     {
+        // Carbon hotkeys are main-thread only; hop before taking the gate.
+        if (OperatingSystem.IsMacOS() && !Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Invoke(() => Register(settings));
+            return;
+        }
+
         lock (_gate)
         {
             _armed = false;
+            _modifiers = settings.HotkeyModifiers;
+            _vk = settings.HotkeyVirtualKey;
 
-            KeyCode? keyCode = VirtualKeyToKeyCode(settings.HotkeyVirtualKey);
-            if (keyCode is null)
+            if (VirtualKeyToKeyCode(settings.HotkeyVirtualKey) is null)
             {
                 FileLog.Write(
-                    $"RoeSnip: hotkey virtual key 0x{settings.HotkeyVirtualKey:X} has no global-hook mapping; " +
+                    $"RoeSnip: hotkey virtual key 0x{settings.HotkeyVirtualKey:X} is not supported; " +
                     "no hotkey is active. Pick a different key in Settings.");
                 return;
             }
-
-            _keyCode = keyCode.Value;
-            _modifiers = settings.HotkeyModifiers;
-            _vk = settings.HotkeyVirtualKey;
 
 #if LINUX_BACKEND
             if (OperatingSystem.IsLinux() && IsWaylandSession())
@@ -129,16 +125,32 @@ public sealed class HotkeyManager : IDisposable
             }
 #endif
 
-            if (!EnsureHookRunning())
-            {
-                return;
-            }
-
-            _armed = true;
+            var native = EnsureNative();
+            _registered = native?.Register(_modifiers, _vk) == true;
+            _armed = _registered;
         }
     }
 
-    public void Unregister() => _armed = false;
+    /// <summary>Releases the OS grab while Settings captures a new combination, so the key
+    /// reaches that window; <see cref="Register"/> takes it back.</summary>
+    public void Unregister()
+    {
+        if (OperatingSystem.IsMacOS() && !Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Invoke(Unregister);
+            return;
+        }
+
+        lock (_gate)
+        {
+            _armed = false;
+            if (_registered)
+            {
+                _native?.Unregister();
+                _registered = false;
+            }
+        }
+    }
 
     // P8 audit fix: some compositors leave XDG_SESSION_TYPE unset/wrong but always set
     // WAYLAND_DISPLAY on a Wayland session - treat either signal as Wayland.
@@ -146,10 +158,60 @@ public sealed class HotkeyManager : IDisposable
         string.Equals(Environment.GetEnvironmentVariable("XDG_SESSION_TYPE"), "wayland", StringComparison.OrdinalIgnoreCase)
         || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
 
+    /// <summary>Called under _gate. The backend is made once; a failure to make it is final.</summary>
+    private IGlobalHotkey? EnsureNative()
+    {
+        if (_nativeCreated)
+        {
+            return _native;
+        }
+
+        _nativeCreated = true;
+        Action pressed = () =>
+        {
+            if (_armed)
+            {
+                _onHotkey();
+            }
+        };
+        try
+        {
+#if WINDOWS
+            if (OperatingSystem.IsWindows())
+            {
+                _native = new RoeSnip.Platform.Windows.Win32GlobalHotkey(pressed);
+            }
+#endif
+#if MACOS_BACKEND
+            if (OperatingSystem.IsMacOS())
+            {
+                _native = new RoeSnip.Platform.MacOS.CarbonGlobalHotkey(pressed);
+            }
+#endif
+#if LINUX_BACKEND
+            if (OperatingSystem.IsLinux())
+            {
+                _native = RoeSnip.Platform.Linux.X11GlobalHotkey.TryCreate(pressed);
+            }
+#endif
+        }
+        catch (Exception ex)
+        {
+            FileLog.Write($"RoeSnip: the global hotkey could not be set up: {ex.Message}");
+            _native = null;
+        }
+
+        if (_native is null)
+        {
+            FileLog.Write("RoeSnip: no global hotkey on this system; capture from the tray menu or `RoeSnip capture`.");
+        }
+        return _native;
+    }
+
 #if LINUX_BACKEND
     /// <summary>Called under _gate. The first call picks the mechanism (bounded portal probe);
     /// later calls re-bind it to the current combination. Activations are dropped while
-    /// unarmed (Settings capturing a new combination), like the hook path.</summary>
+    /// unarmed (Settings capturing a new combination), like the native path.</summary>
     private void RegisterWayland()
     {
         if (!_waylandStarted)
@@ -200,102 +262,10 @@ public sealed class HotkeyManager : IDisposable
     }
 #endif
 
-    private bool EnsureHookRunning()
-    {
-        if (_hookRunning is bool alreadyDecided)
-        {
-            return alreadyDecided;
-        }
-
-        bool isWayland = IsWaylandSession();
-        if (OperatingSystem.IsLinux() && isWayland)
-        {
-            // libuiohook is X11-only - never start the hook on Wayland;
-            // starting-then-failing and never-starting both end in "no global hotkey", but
-            // never-starting avoids a confusing failure log on every launch.
-            FileLog.Write(
-                "RoeSnip: global hotkeys are not available on Wayland. Bind a desktop-environment " +
-                "keyboard shortcut to `RoeSnip capture` instead (the primary activation path on Wayland).");
-            _unavailableOnWayland = true;
-            _hookRunning = false;
-            return false;
-        }
-
-        try
-        {
-            _hook = new TaskPoolGlobalHook();
-            _hook.KeyPressed += OnKeyPressed;
-            _ = _hook.RunAsync().ContinueWith(t =>
-            {
-                if (t.IsFaulted)
-                {
-                    lock (_gate)
-                    {
-                        // Covers e.g. macOS without the Accessibility permission, or a dead X display.
-                        FileLog.Write(
-                            $"RoeSnip: the global keyboard hook stopped/failed to start: " +
-                            $"{t.Exception?.GetBaseException().Message}. The hotkey is inactive; the app " +
-                            "remains operable via the tray menu and `RoeSnip capture`.");
-
-                        // P7 audit fix: dispose the dead hook and reset _hookRunning to null (not
-                        // false) so the NEXT Register() call - e.g. after the user re-saves
-                        // Settings once Accessibility has been granted - tries a FRESH
-                        // TaskPoolGlobalHook instead of EnsureHookRunning's "already decided" fast
-                        // path permanently short-circuiting to false for the rest of the process.
-                        _hook?.Dispose();
-                        _hook = null;
-                        _hookRunning = null;
-                        _armed = false;
-                    }
-                }
-            }, TaskScheduler.Default);
-            _hookRunning = true;
-            return true;
-        }
-        catch (Exception ex)
-        {
-            FileLog.Write($"RoeSnip: failed to create the global keyboard hook: {ex.Message}");
-            _hook?.Dispose();
-            _hook = null;
-            _hookRunning = false;
-            return false;
-        }
-    }
-
-    private void OnKeyPressed(object? sender, KeyboardHookEventArgs e)
-    {
-        if (!_armed || e.Data.KeyCode != _keyCode)
-        {
-            return;
-        }
-
-        if (!ModifiersMatch(e.RawEvent.Mask))
-        {
-            return;
-        }
-
-        _onHotkey();
-    }
-
-    /// <summary>Exact-match semantics, like RegisterHotKey's: a bare-PrintScreen hotkey must NOT
-    /// fire on Ctrl+PrintScreen. Lock masks (Num/Caps/Scroll) are ignored.</summary>
-    private bool ModifiersMatch(EventMask mask)
-    {
-        bool ctrl = (mask & EventMask.Ctrl) != 0;
-        bool alt = (mask & EventMask.Alt) != 0;
-        bool shift = (mask & EventMask.Shift) != 0;
-        bool meta = (mask & EventMask.Meta) != 0;
-
-        return ctrl == ((_modifiers & ModControl) != 0)
-            && alt == ((_modifiers & ModAlt) != 0)
-            && shift == ((_modifiers & ModShift) != 0)
-            && meta == ((_modifiers & ModWin) != 0);
-    }
-
     /// <summary>Maps a Windows virtual-key code (the settings' storage shape) to SharpHook's
-    /// OS-independent <see cref="KeyCode"/>. Covers the keys the SettingsWindow hotkey capture can
-    /// produce (letters, digits, numpad digits, F1-F24, PrintScreen, navigation keys); anything
-    /// else returns null and Register logs it.</summary>
+    /// <see cref="KeyCode"/>, used for key names in Settings and as the set of supported keys
+    /// (letters, digits, numpad digits, F1-F24, PrintScreen, navigation keys); anything else
+    /// returns null and Register logs it.</summary>
     internal static KeyCode? VirtualKeyToKeyCode(uint vk) => vk switch
     {
         VkSnapshot => KeyCode.VcPrintScreen,
@@ -326,8 +296,9 @@ public sealed class HotkeyManager : IDisposable
         lock (_gate)
         {
             _armed = false;
-            _hook?.Dispose(); // stops the hook loop; RunAsync's task completes
-            _hook = null;
+            _native?.Dispose();
+            _native = null;
+            _registered = false;
 #if LINUX_BACKEND
             _wayland?.Dispose(); // closes the portal session; a GNOME keybinding stays
             _wayland = null;

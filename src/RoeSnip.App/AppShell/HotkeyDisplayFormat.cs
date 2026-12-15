@@ -20,13 +20,18 @@ namespace RoeSnip.App.AppShell;
 /// capture).</summary>
 public static class HotkeyDisplayFormat
 {
-    public static string DescribeHotkey(uint modifiers, uint virtualKey)
+    /// <summary>The capture hotkey; macOS names the stored Win flag "Cmd" (it is Cmd there).</summary>
+    public static string DescribeHotkey(uint modifiers, uint virtualKey) =>
+        DescribeHotkey(modifiers, virtualKey, OperatingSystem.IsMacOS());
+
+    public static string DescribeHotkey(uint modifiers, uint virtualKey, bool macOS)
     {
         var parts = new List<string>();
+        if (macOS && (modifiers & HotkeyManager.ModWin) != 0) parts.Add("Cmd");
         if ((modifiers & HotkeyManager.ModControl) != 0) parts.Add("Ctrl");
         if ((modifiers & HotkeyManager.ModAlt) != 0) parts.Add("Alt");
         if ((modifiers & HotkeyManager.ModShift) != 0) parts.Add("Shift");
-        if ((modifiers & HotkeyManager.ModWin) != 0) parts.Add("Win");
+        if (!macOS && (modifiers & HotkeyManager.ModWin) != 0) parts.Add("Win");
         parts.Add(DescribeVirtualKey(virtualKey));
         return string.Join("+", parts);
     }
@@ -39,7 +44,7 @@ public static class HotkeyDisplayFormat
 
     public static string DescribeShortcut(uint modifiers, uint virtualKey, bool macOS)
     {
-        string text = DescribeHotkey(modifiers, virtualKey);
+        string text = DescribeHotkey(modifiers, virtualKey, macOS: false);
         return macOS && (modifiers & HotkeyManager.ModControl) != 0 ? "Cmd" + text["Ctrl".Length..] : text;
     }
 

@@ -27,17 +27,14 @@ using RoeSnip.Core.Updates;
 namespace RoeSnip.App.AppShell;
 
 /// <summary>The tray-app shell: an Avalonia <see cref="TrayIcon"/> with a
-/// native menu, the SharpHook global hotkey, single-instance enforcement (mutex + pipe via
-/// <see cref="SingleInstance"/>), the Windows PrintScreen consent flow, and the
+/// native menu, the global hotkey, single-instance enforcement (mutex + pipe via
+/// <see cref="SingleInstance"/>), the silent system screenshot key takeover, and the
 /// <see cref="ITrayNotifier"/> notifications the capture flow surfaces back through this class.
 /// The tray icon is STRICTLY optional (docs/architecture.md): a failure to create it is caught and
 /// logged, and startup (hotkey, pipe listener) proceeds - the app stays fully operable via the
 /// CLI verbs alone.</summary>
 public sealed class TrayApp : ITrayNotifier
 {
-    private const string PrintScreenRegistryKeyPath = @"Control Panel\Keyboard";
-    private const string PrintScreenValueName = "PrintScreenKeyForSnippingEnabled";
-
     // Item 16 design tokens for the toast window built below - literal Color fields rather than an
     // App.axaml resource lookup, since ShowToast constructs its whole visual tree in code (same
     // convention WPF's own Recording/RecordingChrome.cs uses for its in-code DangerFill/DangerSolid
@@ -71,9 +68,8 @@ public sealed class TrayApp : ITrayNotifier
 #if WINDOWS
     // Kept in a field so ExitApplication can DETACH it (SystemEvents is process-global): a
     // broadcast landing after teardown must not run a resume re-warm against a shut-down app.
-    // Ported from the WPF app's identical field/detach pair; the App has no
-    // DisplaySettingsChanged subscription to mirror (see docs/parity.md), so only this one
-    // applies here.
+    // Ported from the WPF app's identical field/detach pair (the DisplaySettingsChanged one lives
+    // in DisplayChangeWatch).
     private PowerModeChangedEventHandler? _powerModeChangedHandler;
     // Dedup for OnSystemResumed: it can now fire from TWO sources for one wake (the
     // PowerRegisterSuspendResumeNotification callback - see Platform.Windows
@@ -119,6 +115,16 @@ public sealed class TrayApp : ITrayNotifier
             return code;
         }
 
+        if (Array.IndexOf(args, "--signal-capture") >= 0)
+        {
+            // Same as the WPF app: poke a running resident to snip, never start one.
+            if (SingleInstance.IsResidentRunning())
+            {
+                SingleInstance.SignalExistingInstance(InstanceSignal.TriggerCapture);
+            }
+            return 0;
+        }
+
         return RunResident(InstanceSignal.None);
     }
 
@@ -151,6 +157,12 @@ public sealed class TrayApp : ITrayNotifier
         }
 
         s_initialAction = initialAction;
+        // A killed resident can leave the desktop pointer speed slowed (Linux): put it back.
+        _ = Task.Run(() =>
+        {
+            try { RoeSnip.Core.Overlay.PointerSensitivityRegistry.Current?.RepairLeftover(); }
+            catch (Exception ex) { FileLog.Write($"RoeSnip: pointer speed repair failed: {ex.Message}"); }
+        });
         // Dev-gated automation channel (AppShell/AutomationServer.cs): read from the REAL process
         // args (not whatever CliOptions parsed args into) so ROESNIP_AUTOMATION=1 or a literal
         // `--automation` argument gates it the same way regardless of which entry point led here -
@@ -352,12 +364,9 @@ public sealed class TrayApp : ITrayNotifier
     {
         try
         {
-            if (OperatingSystem.IsWindows())
-            {
-                _settings = await ResolvePrintScreenConsentAsync(_settings);
-            }
-            // Linux/GNOME: free the hotkey from gnome-shell before binding it (no prompt).
-            _settings = GnomePrintScreenTakeover.ApplyTakeover(_settings, previous: null);
+            // Take the system screenshot key before binding the hotkey (no prompt, every OS).
+            var startupSettings = _settings;
+            _settings = await Task.Run(() => SystemScreenshotKeyTakeover.Apply(startupSettings, previous: null));
 
             _hotkeyManager = new HotkeyManager(() => Dispatcher.UIThread.Post(TriggerCapture));
             _hotkeyManager.Register(_settings);
@@ -587,6 +596,17 @@ public sealed class TrayApp : ITrayNotifier
         {
             await captureTask;
         }
+#if MACOS_BACKEND
+        catch (RoeSnip.Platform.MacOS.ScreenRecordingPermissionDeniedException ex)
+        {
+            FileLog.Write($"RoeSnip: capture refused, Screen Recording is not allowed: {ex.Message}");
+            ShowToast(
+                "RoeSnip needs Screen Recording. Click to open System Settings, turn RoeSnip on, then try again.",
+                isError: true,
+                durationMs: 10000,
+                onClick: () => UrlLauncher.Open(UrlLauncher.MacScreenRecordingSettings, "screen recording toast"));
+        }
+#endif
         catch (Exception ex)
         {
             ShowError($"Capture failed: {ex.Message}");
@@ -600,6 +620,8 @@ public sealed class TrayApp : ITrayNotifier
             // Re-enumerate for the NEXT trigger's flash placement off the hot path (monitors may
             // have changed while the overlay was up).
             RefreshMonitorCacheInBackground();
+            // The session took the pooled overlay windows: build the next set while idle.
+            Overlay.OverlayWindowPool.ScheduleRefill(Volatile.Read(ref s_cachedMonitors)?.Count ?? 1);
         }
     }
 
@@ -636,6 +658,10 @@ public sealed class TrayApp : ITrayNotifier
         window.Closed += (_, _) => _openSettingsWindow = null;
         _openSettingsWindow = window;
         window.Show();
+        if (OperatingSystem.IsMacOS())
+        {
+            window.Activate(); // tray-only (no Dock icon): bring the app and the window to the front
+        }
         if (focusInstantCapture)
         {
             window.FocusInstantCapture();
@@ -686,16 +712,8 @@ public sealed class TrayApp : ITrayNotifier
         _settings = updated;
         try
         {
-            // Same resolved path as startup: if the saved hotkey is bare PrintScreen, run it
-            // through the consent resolution before re-arming. PrintScreenPromptAnswered will
-            // already be true after the first-ever resolution, so this cannot re-trigger the
-            // prompt then - it only fires the one-time dialog in the edge case where the user
-            // just switched to bare PrtScr for the first time.
-            if (OperatingSystem.IsWindows())
-            {
-                _settings = await ResolvePrintScreenConsentAsync(_settings);
-            }
-            _settings = GnomePrintScreenTakeover.ApplyTakeover(_settings, previous);
+            // Same path as startup: takeover (or restore on opt-out), then re-arm.
+            _settings = await Task.Run(() => SystemScreenshotKeyTakeover.Apply(updated, previous));
             _hotkeyManager?.Register(_settings);
         }
         catch (Exception ex)
@@ -711,6 +729,7 @@ public sealed class TrayApp : ITrayNotifier
 
         _pipeListenerCts?.Cancel();
         _hotkeyManager?.Dispose();
+        DisplayChangeWatch.Stop();
 #if WINDOWS
         // SystemEvents is process-global: detach BEFORE the lifetime shuts down, so a power
         // broadcast landing during teardown can't fire OnSystemResumed against a torn-down app.
@@ -720,6 +739,12 @@ public sealed class TrayApp : ITrayNotifier
         }
         RoeSnip.Platform.Windows.SuspendResumeNotifications.Unregister();
         RoeSnip.Platform.Windows.DisplayStateNotifications.Unregister();
+#endif
+#if LINUX_BACKEND
+        if (OperatingSystem.IsLinux())
+        {
+            RoeSnip.Platform.Linux.SleepResumeWatch.Unregister();
+        }
 #endif
         if (_trayIcon is not null)
         {
@@ -758,12 +783,8 @@ public sealed class TrayApp : ITrayNotifier
     /// and never fatal - a warmup failure just means the first real hotkey press is as slow as it
     /// always was, not a crash.
     ///
-    /// No parked overlay WINDOW pool yet (only the flash dimmer's own tiny parked windows) - see
-    /// docs/parity.md item 18's own note: the WPF reference's OverlayWindowPool (pre-built,
-    /// pre-rendered, single-use overlay windows) is explicitly optional follow-up work per that
-    /// item's own instructions ("if the pool destabilizes anything, land the flash dimmer alone
-    /// first"). Every real OverlayWindow in this port is still constructed on-demand inside
-    /// RunCaptureFlowAsync/OverlayController.RunAsync.</summary>
+    /// Then the overlay window pool (Overlay/OverlayWindowPool.cs: pre-constructed, never shown
+    /// before a session takes them) is filled at ApplicationIdle.</summary>
     private void StartWarmup()
     {
         // Cold-start CaptureGate race fix (ported from the WPF app's identical S5 comment): flag
@@ -801,6 +822,14 @@ public sealed class TrayApp : ITrayNotifier
         RoeSnip.Platform.Windows.SuspendResumeNotifications.Register(OnSystemResumed);
         RoeSnip.Platform.Windows.DisplayStateNotifications.Register(OnConsoleDisplayState);
 #endif
+#if LINUX_BACKEND
+        if (OperatingSystem.IsLinux())
+        {
+            RoeSnip.Platform.Linux.SleepResumeWatch.Register(OnLinuxResumed);
+        }
+#endif
+        // Monitor added/removed/re-moded while running (the WPF app's DisplaySettingsChanged).
+        DisplayChangeWatch.Start(OnDisplaysChanged);
 
         var thread = new Thread(RunWarmup)
         {
@@ -810,6 +839,78 @@ public sealed class TrayApp : ITrayNotifier
         };
         thread.Start();
     }
+
+    /// <summary><see cref="DisplayChangeWatch"/> callback (thread pool). Windows: monitor cache,
+    /// flash windows and a forced WGC slot re-provision. Linux: the same cache refresh, and the
+    /// Wayland screencast is told so the next capture reopens it when a monitor has no stream.
+    /// macOS: the cache refresh; scksnap closes its own snapshot streams on a display change and
+    /// lists displays per request.</summary>
+    private static void OnDisplaysChanged()
+    {
+        RefreshMonitorCacheInBackground(prewarmFlash: true, reprovisionWgc: true);
+#if LINUX_BACKEND
+        if (OperatingSystem.IsLinux())
+        {
+            RoeSnip.Platform.Linux.ScreenCastMonitorWatch.NoteMonitorsChanged();
+        }
+#endif
+    }
+
+#if LINUX_BACKEND
+    private long _lastLinuxResumeTick;
+
+    /// <summary>Linux resume (logind PrepareForSleep(false)), the counterpart of OnSystemResumed:
+    /// note the resume, let the outputs settle, then one throwaway background capture so a stream
+    /// that died across the sleep is found (and marked for reopening) now, not on the user's next
+    /// capture. Skipped when the screencast is closed: GNOME closes it at lock, and a reopen asked
+    /// from here would hang behind the lock screen - the next capture reopens it.</summary>
+    [SupportedOSPlatform("linux")]
+    private void OnLinuxResumed(string source)
+    {
+        long now = Environment.TickCount64;
+        long last = Interlocked.Exchange(ref _lastLinuxResumeTick, now);
+        if (last != 0 && now - last < 10_000)
+        {
+            return;
+        }
+
+        FileLog.Write($"RoeSnip: system resumed from sleep ({source}); scheduling capture-stack re-warm.");
+        RoeSnip.Core.Capture.CaptureCache.NotePowerResume();
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(3));
+            if (RoeSnip.Platform.Linux.SleepResumeWatch.ScreenCastClosed)
+            {
+                FileLog.Write("RoeSnip: post-resume re-warm skipped: the screencast is closed (the next capture reopens it).");
+            }
+            else if (!CaptureGate.TryEnter())
+            {
+                FileLog.Write("RoeSnip: post-resume re-warm skipped: a capture is running.");
+            }
+            else
+            {
+                CaptureGate.HeldByWarmup = true;
+                try
+                {
+                    using var background = CaptureContext.BeginBackground();
+                    var frames = new CaptureService().CaptureAll();
+                    foreach (var frame in frames) frame.Dispose();
+                    FileLog.Write($"RoeSnip: post-resume capture-stack re-warm done ({frames.Count} monitors).");
+                }
+                catch (Exception ex)
+                {
+                    FileLog.Write($"RoeSnip: post-resume re-warm failed (non-fatal): {ex.Message}");
+                }
+                finally
+                {
+                    CaptureGate.HeldByWarmup = false;
+                    CaptureGate.Exit();
+                }
+            }
+            RefreshMonitorCacheInBackground(prewarmFlash: true);
+        });
+    }
+#endif
 
 #if WINDOWS
     /// <summary>Resume-from-sleep recovery (see the PowerModeChanged subscription in StartWarmup).
@@ -857,9 +958,9 @@ public sealed class TrayApp : ITrayNotifier
             // Second pass for late-attaching monitors: after a wake the DP links routinely retrain
             // one by one for seconds (the WPF log shows 1 monitor, then all 3 about 4 s later, on
             // every wake), so the pass above can miss monitors that were not attached yet at
-            // settle+3s. The WPF app covers this with its DisplaySettingsChanged subscription; this
-            // app has none (docs/parity.md), so a single delayed re-provision pass is its
-            // substitute - a no-op for slots the first pass already provisioned.
+            // settle+3s. DisplayChangeWatch also catches those; this delayed pass stays as the belt
+            // for a wake whose late monitors raise no display event - a no-op for slots the first
+            // pass already provisioned.
             try
             {
                 await Task.Delay(TimeSpan.FromSeconds(12));
@@ -938,13 +1039,13 @@ public sealed class TrayApp : ITrayNotifier
     /// timeout (observed live 2026-07-22 on the WPF daily driver: CO_E_SERVER_EXEC_FAILURE
     /// surfacing exactly 120 s after the call) - sequential prewarm would serialize that worst
     /// case per monitor. Ported from the WPF app's identical helper.</summary>
-    private static void ReprovisionWgcSlots(System.Collections.Generic.IReadOnlyList<MonitorInfo> monitors)
+    private static void ReprovisionWgcSlots(System.Collections.Generic.IReadOnlyList<MonitorInfo> monitors, bool force = false)
     {
         Parallel.ForEach(monitors, monitor =>
         {
             try
             {
-                RoeSnip.Platform.Windows.WgcCapturer.Prewarm(monitor, throwawayFrame: false);
+                RoeSnip.Platform.Windows.WgcCapturer.Prewarm(monitor, throwawayFrame: false, forceReprovision: force);
             }
             catch (Exception ex)
             {
@@ -971,6 +1072,7 @@ public sealed class TrayApp : ITrayNotifier
             WarmupToneMapAndEncode();
             WarmupOverlayWindowType();
             WarmupCaptureSessions(monitors);
+            Overlay.OverlayWindowPool.ScheduleRefill(monitors.Count);
             stopwatch.Stop();
             FileLog.Write($"RoeSnip: warmup completed in {stopwatch.ElapsedMilliseconds} ms");
 
@@ -1025,16 +1127,13 @@ public sealed class TrayApp : ITrayNotifier
     }
 
     /// <summary>Item 18: background monitor re-enumeration for <see cref="s_cachedMonitors"/>,
-    /// called after every capture flow (ObserveCaptureTask's finally) and by the post-resume
-    /// re-warm (OnSystemResumed, with <paramref name="prewarmFlash"/> so the parked flash windows
-    /// are rebuilt against the settled topology too - PrewarmFlash itself refuses to touch windows
-    /// while a flash/session is live). No display-change hook yet (unlike the WPF reference's
-    /// SystemEvents.DisplaySettingsChanged subscription) - a monitor set change is instead picked
-    /// up lazily by the next trigger's own TryShowFlash/FlashDimmer.ShowAll call, whose cold-build
-    /// path (FlashDimmer.EnsureCreated's own set-comparison) already handles a stale cached list
-    /// correctly, just without the pre-warm before that one trigger. Acceptable: docking/resolution
-    /// changes are rare compared to the steady-state hot path this item optimizes for.</summary>
-    private static void RefreshMonitorCacheInBackground(bool prewarmFlash = false)
+    /// called after every capture flow (ObserveCaptureTask's finally), by the post-resume re-warm
+    /// and by <see cref="DisplayChangeWatch"/> (with <paramref name="prewarmFlash"/> so the flash
+    /// windows are rebuilt against the settled topology too - PrewarmFlash itself refuses to touch
+    /// windows while a flash/session is live). <paramref name="reprovisionWgc"/> (display change,
+    /// Windows) force-reprovisions every WGC slot, as the WPF app does: a re-attached display can
+    /// keep its handle and size while the cached item belongs to the detached one.</summary>
+    private static void RefreshMonitorCacheInBackground(bool prewarmFlash = false, bool reprovisionWgc = false)
     {
         _ = Task.Run(() =>
         {
@@ -1042,11 +1141,19 @@ public sealed class TrayApp : ITrayNotifier
             {
                 var monitors = new CaptureService().EnumerateMonitors();
                 Volatile.Write(ref s_cachedMonitors, monitors);
+#if WINDOWS
+                if (reprovisionWgc)
+                {
+                    ReprovisionWgcSlots(monitors, force: true);
+                    FileLog.Write($"RoeSnip: WGC capture slots re-provisioned for {monitors.Count} monitor(s) after a display change");
+                }
+#endif
                 if (prewarmFlash && monitors.Count > 0)
                 {
                     // Marshalled to the UI thread like WarmupFlashWindows - flash windows are
                     // Avalonia windows.
                     Dispatcher.UIThread.Post(() => Overlay.OverlayController.PrewarmFlash(monitors));
+                    Overlay.OverlayWindowPool.ScheduleRefill(monitors.Count);
                 }
             }
             catch (Exception ex)
@@ -1577,135 +1684,6 @@ public sealed class TrayApp : ITrayNotifier
             onClick: () => OpenUrl(update.ReleaseUrl)));
     }
 
-    // ---------------- PrintScreen / Snipping Tool consent (Windows only) ----------------
-
-    /// <summary>The one-time PrintScreen/Snipping-Tool consent flow, ported from the WPF app's
-    /// TrayApp.ResolvePrintScreenConsent ("ports unchanged, and
-    /// Windows-only"). Applicable only when the configured hotkey is bare PrintScreen. On
-    /// Windows 11 an ABSENT HKCU\Control Panel\Keyboard\PrintScreenKeyForSnippingEnabled value
-    /// means the Snipping Tool intercept is ON by default, so only an explicitly-present 0 counts
-    /// as "no conflict". The registry write happens ONLY as the direct result of an interactive
-    /// Yes click. Either answer is persisted with PrintScreenPromptAnswered=true so the dialog
-    /// truly happens once ever; dismissing the dialog without answering leaves settings untouched
-    /// (asked again next launch). Any registry or dialog failure logs and returns the settings
-    /// unchanged (fail open on the UX) without marking the prompt as answered.
-    /// The WPF MessageBox became a small Avalonia Yes/No dialog - Avalonia has no built-in
-    /// MessageBox; behavior is otherwise identical.</summary>
-    [SupportedOSPlatform("windows")]
-    private async Task<RoeSnipSettings> ResolvePrintScreenConsentAsync(RoeSnipSettings settings)
-    {
-        if (settings.HotkeyModifiers != 0 || settings.HotkeyVirtualKey != HotkeyManager.VkSnapshot)
-        {
-            return settings; // consent flow only applies to the bare-PrintScreen hotkey
-        }
-
-        try
-        {
-            bool interceptExplicitlyDisabled;
-            using (var key = Registry.CurrentUser.OpenSubKey(PrintScreenRegistryKeyPath, writable: false))
-            {
-                interceptExplicitlyDisabled = key?.GetValue(PrintScreenValueName) switch
-                {
-                    int i => i == 0,
-                    string s when int.TryParse(s, out int parsed) => parsed == 0,
-                    // Missing key/value (or unparseable) - Win11 default is "intercept ON", so
-                    // this must NOT be treated as "no conflict".
-                    _ => false,
-                };
-            }
-
-            if (interceptExplicitlyDisabled)
-            {
-                return settings; // Windows isn't intercepting a bare PrtScr; nothing to do.
-            }
-
-            if (settings.PrintScreenPromptAnswered)
-            {
-                // Asked once before; honor whatever the persisted answer produced.
-                return settings;
-            }
-
-            bool? answer = await ShowYesNoDialogAsync(
-                "RoeSnip - PrintScreen hotkey",
-                "Windows is currently set to open Snipping Tool when you press PrintScreen, which " +
-                "would prevent RoeSnip's screenshot hotkey from receiving it.\n\n" +
-                "Disable that Windows setting so PrintScreen triggers RoeSnip directly?\n\n" +
-                "Choosing \"No\" leaves the Windows setting alone and makes RoeSnip use " +
-                "Ctrl+PrintScreen instead.");
-
-            if (answer is null)
-            {
-                // Dialog dismissed without an answer - don't persist anything; ask again next time.
-                return settings;
-            }
-
-            RoeSnipSettings updated;
-            if (answer == true)
-            {
-                try
-                {
-                    using var writableKey = Registry.CurrentUser.OpenSubKey(PrintScreenRegistryKeyPath, writable: true);
-                    writableKey?.SetValue(PrintScreenValueName, 0, RegistryValueKind.DWord);
-
-                    // The shell only reads PrintScreenKeyForSnippingEnabled at logon, so writing
-                    // the value alone leaves Snipping Tool grabbing PrtScr for the rest of this
-                    // session. Broadcast WM_SETTINGCHANGE (what the Windows Settings toggle does)
-                    // so it applies immediately and the hotkey below actually receives PrtScr,
-                    // matching the WPF app's TrayApp.cs:440-459.
-                    BroadcastKeyboardSettingChange();
-                }
-                catch (Exception ex)
-                {
-                    FileLog.Write(
-                        $"RoeSnip: failed to disable the Snipping Tool PrintScreen intercept: {ex.Message}");
-                }
-                updated = settings with { PrintScreenPromptAnswered = true };
-            }
-            else
-            {
-                updated = settings with
-                {
-                    HotkeyModifiers = HotkeyManager.ModControl,
-                    PrintScreenPromptAnswered = true,
-                };
-            }
-
-            try
-            {
-                SettingsStore.Save(updated);
-            }
-            catch (Exception ex)
-            {
-                FileLog.Write(
-                    $"RoeSnip: failed to persist the PrintScreen consent answer: {ex.Message}");
-            }
-
-            return updated;
-        }
-        catch (Exception ex)
-        {
-            FileLog.Write(
-                $"RoeSnip: PrintScreen consent check failed, keeping PrintScreen-alone: {ex.Message}");
-            return settings;
-        }
-    }
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern IntPtr SendMessageTimeout(
-        IntPtr hWnd, uint msg, IntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out IntPtr result);
-
-    private const uint WM_SETTINGCHANGE = 0x001A;
-    private static readonly IntPtr HWND_BROADCAST = new(0xffff);
-    private const uint SMTO_ABORTIFHUNG = 0x0002;
-
-    /// <summary>Broadcasts the same policy-change notification the WPF app sends after writing
-    /// PrintScreenKeyForSnippingEnabled (TrayApp.cs:440-459), so the shell picks the new value up
-    /// immediately instead of only at the next logon.</summary>
-    [SupportedOSPlatform("windows")]
-    private static void BroadcastKeyboardSettingChange()
-        => SendMessageTimeout(
-            HWND_BROADCAST, WM_SETTINGCHANGE, IntPtr.Zero, PrintScreenRegistryKeyPath, SMTO_ABORTIFHUNG, 1000, out _);
-
     // Well-known screenshot tools that grab the PrintScreen key (process name -> friendly name),
     // ported verbatim from the WPF app's TrayApp.KnownPrintScreenApps.
     private static readonly (string Process, string Name)[] KnownPrintScreenApps =
@@ -1724,12 +1702,11 @@ public sealed class TrayApp : ITrayNotifier
     /// <summary>Startup heads-up if RoeSnip's PrintScreen hotkey is likely being stolen by another
     /// screenshot tool (ShareX etc.) - ported from the WPF app's TrayApp.WarnIfPrintScreenConflict
     /// (TrayApp.cs:791-856). Only fires for a BARE PrintScreen hotkey - Ctrl+PrintScreen and other
-    /// combos don't collide with the usual PrtScr grabs. Two signals: the hotkey failed to arm
+    /// combos don't collide with the usual PrtScr grabs. Two signals: the OS refused the hotkey
     /// (another app already owns the key), or a known screenshot app is running (those often grab
-    /// PrtScr with a low-level hook this port's own SharpHook-based HotkeyManager cannot detect a
-    /// collision with, so they can steal the key even though registration itself "succeeded" -
-    /// see HotkeyManager's own class doc comment on how weak that signal already is here). A
-    /// non-blocking toast, never a modal, so it can never gate startup.</summary>
+    /// PrtScr with a low-level hook no registration can detect, so they can steal the key even
+    /// though registration succeeded). A non-blocking toast, never a modal, so it can never gate
+    /// startup.</summary>
     private void WarnIfPrintScreenConflict()
     {
         bool barePrintScreen = _settings.HotkeyModifiers == 0 && _settings.HotkeyVirtualKey == HotkeyManager.VkSnapshot;
@@ -1897,17 +1874,13 @@ public sealed class TrayApp : ITrayNotifier
     /// dims the whole desktop - and the resident is the only part of the app that outlives a
     /// capture. Ported from the WPF app's own tray menu, with two differences forced by this port:
     /// a native menu has no "about to open" hook, so the items are pushed (LastCapture.Changed)
-    /// rather than refreshed lazily, and Copy again is only offered where a windowless copy can
-    /// actually work (ClipboardService.CanCopyImageWithoutWindow - not X11).</summary>
+    /// rather than refreshed lazily.</summary>
     private void BuildKeptCaptureItems(NativeMenu menu)
     {
         _trayMenu = menu;
 
-        if (ClipboardService.CanCopyImageWithoutWindow)
-        {
-            _copyAgainItem = new NativeMenuItem("Copy again");
-            _copyAgainItem.Click += (_, _) => CopyKeptCapture();
-        }
+        _copyAgainItem = new NativeMenuItem("Copy again");
+        _copyAgainItem.Click += (_, _) => CopyKeptCapture();
         _saveLastItem = new NativeMenuItem("Save last capture");
         _saveLastItem.Click += (_, _) => SaveKeptCapture(null);
 
@@ -1968,24 +1941,36 @@ public sealed class TrayApp : ITrayNotifier
         {
             return "no capture is being kept (take one first)";
         }
-        if (!ClipboardService.CanCopyImageWithoutWindow)
-        {
-            return "this platform's clipboard needs a window to own the copy";
-        }
 
+        Task copy;
         try
         {
-            ClipboardService.CopyImageWithoutWindow(new SdrImage(kept.Width, kept.Height, kept.Pixels));
-            FileLog.Write($"RoeSnip: the kept capture ({kept.Describe()}) was copied to the clipboard again");
-            ShowToast($"Copied the last capture ({kept.Describe()}) to the clipboard.", isError: false, durationMs: 3000, onClick: null);
-            return null;
+            copy = ClipboardService.CopyImageFromResidentAsync(new SdrImage(kept.Width, kept.Height, kept.Pixels));
         }
         catch (Exception ex)
+        {
+            copy = Task.FromException(ex);
+        }
+        // Windows/macOS finish synchronously; the X11 copy may complete later on the UI thread.
+        if (copy.IsCompleted)
+        {
+            return FinishKeptCopy(copy, kept);
+        }
+        copy.ContinueWith(t => FinishKeptCopy(t, kept), TaskScheduler.FromCurrentSynchronizationContext());
+        return null;
+    }
+
+    private string? FinishKeptCopy(Task copy, KeptCapture kept)
+    {
+        if (copy.Exception?.GetBaseException() is { } ex)
         {
             FileLog.Write($"RoeSnip: re-copying the kept capture failed: {ex}");
             ShowError($"Could not copy the last capture: {ex.Message}");
             return $"copying the kept capture failed: {ex.Message}";
         }
+        FileLog.Write($"RoeSnip: the kept capture ({kept.Describe()}) was copied to the clipboard again");
+        ShowToast($"Copied the last capture ({kept.Describe()}) to the clipboard.", isError: false, durationMs: 3000, onClick: null);
+        return null;
     }
 
     /// <summary>Writes the kept capture as a PNG. No file picker: this is a recovery action taken
@@ -2143,6 +2128,9 @@ public sealed class TrayApp : ITrayNotifier
             };
             _openToastClick = click;
 
+            // Kept out of captures: WDA on Windows, hidden around a Linux capture.
+            window.Opened += (_, _) => WindowCaptureExclusion.Apply(window);
+            CaptureWindowHider.Track(window);
             window.Show();
             timer.Start();
         }
@@ -2152,32 +2140,7 @@ public sealed class TrayApp : ITrayNotifier
         }
     }
 
-    private static void OpenContainingFolder(string filePath)
-    {
-        try
-        {
-            if (OperatingSystem.IsWindows())
-            {
-                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{filePath}\"") { UseShellExecute = true });
-            }
-            else if (OperatingSystem.IsMacOS())
-            {
-                Process.Start(new ProcessStartInfo("open", $"-R \"{filePath}\""));
-            }
-            else
-            {
-                string? dir = Path.GetDirectoryName(filePath);
-                if (dir is not null)
-                {
-                    Process.Start(new ProcessStartInfo("xdg-open", $"\"{dir}\""));
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            FileLog.Write($"RoeSnip: failed to open folder for {filePath}: {ex.Message}");
-        }
-    }
+    private static void OpenContainingFolder(string filePath) => FileReveal.Show(filePath);
 
     // ---------------- Tray icon (programmatic - no asset files needed) ----------------
 
@@ -2233,7 +2196,23 @@ public sealed class TrayApp : ITrayNotifier
                 Menu = menu,
                 IsVisible = true,
             };
-            _trayIcon.Clicked += (_, _) => TriggerCapture();
+            if (OperatingSystem.IsWindows())
+            {
+                // Windows: capture on a double-click like the WPF NotifyIcon; Avalonia raises
+                // Clicked per button-up. macOS/Linux keep their single-click convention.
+                var doubleClick = new TrayDoubleClick((int)GetDoubleClickTime());
+                _trayIcon.Clicked += (_, _) =>
+                {
+                    if (doubleClick.Click(Environment.TickCount64))
+                    {
+                        TriggerCapture();
+                    }
+                };
+            }
+            else
+            {
+                _trayIcon.Clicked += (_, _) => TriggerCapture();
+            }
 
             TrayIcon.SetIcons(Application.Current!, new TrayIcons { _trayIcon });
         }
@@ -2258,6 +2237,9 @@ public sealed class TrayApp : ITrayNotifier
     private static readonly Lazy<WindowIcon> s_appIcon = new(() => LoadBundledIcon() ?? CreateTrayIconImage());
 
     private static WindowIcon AppIcon => s_appIcon.Value;
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDoubleClickTime();
 
     private static WindowIcon? LoadBundledIcon()
     {

@@ -39,13 +39,10 @@ namespace RoeSnip.App.Overlay;
 /// mixed-DPI-sensitive window in this app (see OverlayWindow's own "never reposition/resize
 /// post-Show" discipline and its Avalonia #13917/#17834 citation).
 ///
-/// Windows-only by construction: every public entry point below no-ops on non-Windows, so a caller
-/// (OverlayController) can use this class unconditionally and rely on the OS gate living here rather
-/// than duplicating it at every call site. This is also what makes ROESNIP_NO_FLASH=1's fallback
-/// path (direct capture-then-show - see AppShell/TrayApp.TriggerCapture) the PERMANENT behavior on
-/// Linux/macOS: Wayland in particular forbids a client positioning its own window at all, so
-/// off-screen parking cannot exist there (accepted limitation - see docs/parity.md). UI (dispatcher)
-/// thread only.
+/// Windows-only by construction: on Linux/macOS the show/prewarm entry points no-op and the hide
+/// entry points and AnyVisible forward to PostCaptureDimmer (the dim shown once the capture has
+/// been read - those captures can record our windows), so OverlayController's call sites stay
+/// unconditional. UI (dispatcher) thread only.
 ///
 /// Input policy: the windows deliberately SWALLOW input rather than click through - while the flash
 /// is up the user believes the snip UI is active, so a click must do nothing rather than land in
@@ -104,6 +101,10 @@ internal static class FlashDimmer
     {
         get
         {
+            if (PostCaptureDimmer.AnyVisible)
+            {
+                return true;
+            }
             foreach (var window in s_windows)
             {
                 if (window.IsPresented)
@@ -316,12 +317,12 @@ internal static class FlashDimmer
     }
 
     /// <summary>Hides the flash on one monitor - called once that monitor's real overlay window has
-    /// been shown, so the swap is per-monitor and zero-gap. No-ops on non-Windows (there is never
-    /// anything to hide there).</summary>
+    /// been shown, so the swap is per-monitor and zero-gap. Linux/macOS: PostCaptureDimmer's.</summary>
     public static void HideForMonitor(string deviceName)
     {
         if (!OperatingSystem.IsWindows())
         {
+            PostCaptureDimmer.HideForMonitor(deviceName);
             return;
         }
         HideForMonitorCore(deviceName);
@@ -345,13 +346,14 @@ internal static class FlashDimmer
         }
     }
 
-    /// <summary>No-ops on non-Windows (there is never anything to hide there) - callers (e.g.
-    /// OverlayController's Finish/ReleaseFlash/OnFlashEscape) call this unconditionally, matching
-    /// FlashDimmer's own "every public entry point self-guards" convention.</summary>
+    /// <summary>Linux/macOS: PostCaptureDimmer's - callers (e.g. OverlayController's
+    /// Finish/ReleaseFlash/OnFlashEscape) call this unconditionally, matching FlashDimmer's own
+    /// "every public entry point self-guards" convention.</summary>
     public static void HideAll()
     {
         if (!OperatingSystem.IsWindows())
         {
+            PostCaptureDimmer.HideAll();
             return;
         }
         HideAllCore();

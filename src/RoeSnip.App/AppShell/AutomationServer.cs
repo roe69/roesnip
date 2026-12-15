@@ -48,8 +48,11 @@ public static class AutomationProtocol
     public static readonly IReadOnlyList<string> KnownCommands = new[]
     {
         "state", "trigger", "select", "record", "preset", "fps", "chrome", "escape", "screenshot",
-        "confirm", "settings", "lastcapture", "tray", "zoom", "toast",
+        "confirm", "settings", "lastcapture", "tray", "zoom", "toast", "key", "palette",
     };
+
+    /// <summary>Optional true/false fields of the `key` command.</summary>
+    public static readonly IReadOnlyList<string> KeyFlags = new[] { "ctrl", "shift", "alt", "meta", "up" };
 
     /// <summary>Parses one line of the wire protocol: must be a JSON object with a non-empty string
     /// "cmd" field (every other field is command-specific and read directly off this same object -
@@ -136,7 +139,8 @@ public static class AutomationProtocol
                     : "preset requires \"tier\": one of max|quality|balanced|compact|minimal";
 
             // Loupe zoom (sample radius), the same value the mouse wheel changes; `state` reports
-            // loupeRadius and pointerScale so the pointer-speed tie can be checked without a mouse.
+            // loupeRadius, pointerScale and pointerScaleApplied so the pointer-speed tie can be
+            // checked without a mouse.
             case "zoom":
                 if (!TryGetNumber(request, "radius", out double rawRadius) || rawRadius != Math.Floor(rawRadius))
                 {
@@ -240,6 +244,28 @@ public static class AutomationProtocol
                     ? null
                     : "toast requires a non-empty \"text\"";
 
+            // One key press (or release with "up") fed to the active overlay window's own key
+            // handlers; "key" is a key name both apps' Key enums share (A, Left, LeftShift, Escape).
+            case "key":
+                if (!TryGetString(request, "key", out string? keyName) || string.IsNullOrWhiteSpace(keyName))
+                {
+                    return "key requires a non-empty \"key\" name (A, Left, LeftShift, Escape...)";
+                }
+                foreach (string flag in KeyFlags)
+                {
+                    if (request[flag] is not null && !(request[flag] is JsonValue fv && fv.TryGetValue(out bool _)))
+                    {
+                        return $"key \"{flag}\" must be true or false";
+                    }
+                }
+                return null;
+
+            // Opens toolbar swatch "index"'s Replace colour picker, as its right-click menu does.
+            case "palette":
+                return TryGetNumber(request, "index", out double rawIndex) && rawIndex == Math.Floor(rawIndex) && rawIndex >= 0
+                    ? null
+                    : "palette requires a whole-number \"index\" (0 = first swatch)";
+
             case "tray":
                 return TryGetString(request, "action", out string? trayAction) && trayAction is "menu" or "closemenu"
                     ? null
@@ -282,6 +308,18 @@ public static class AutomationProtocol
 
     public static int GetInt(JsonObject obj, string field) => (int)obj[field]!.AsValue().GetValue<double>();
 
+    public static bool GetFlag(JsonObject obj, string field) => obj[field] is JsonValue v && v.TryGetValue(out bool b) && b;
+
+    /// <summary>The `key` reply: the state snapshot plus whether the press was consumed and the
+    /// overlay's cursor afterwards.</summary>
+    public static string SerializeKeyResult(bool handled, string cursor, StateSnapshot state)
+    {
+        var obj = JsonNode.Parse(SerializeState(state))!.AsObject();
+        obj["handled"] = handled;
+        obj["cursor"] = cursor;
+        return obj.ToJsonString();
+    }
+
     /// <summary>Shorthand expansion for the CLI client: `--auto state` == `--auto '{"cmd":"state"}'`.
     /// An argument that already looks like a JSON object (starts with '{') is passed through
     /// untouched, so a caller can always fall back to full JSON even for a zero-arg command.</summary>
@@ -316,7 +354,8 @@ public static class AutomationProtocol
         FpsRangeDto? FpsRange,
         IReadOnlyList<MonitorDto> Monitors,
         int? LoupeRadius = null,
-        double? PointerScale = null);
+        double? PointerScale = null,
+        bool? PointerScaleApplied = null);
 
     /// <summary>Pure DTO-to-JSON step of the `state` response (and the trailing snapshot every
     /// other command's response ends with) - no live app state read here, just serialization, so
@@ -336,6 +375,8 @@ public static class AutomationProtocol
             ["fps"] = state.Fps,
             ["loupeRadius"] = state.LoupeRadius,
             ["pointerScale"] = state.PointerScale is { } scale ? Math.Round(scale, 4) : null,
+            // True when the OS pointer really moves at pointerScale (false: no backend on this OS).
+            ["pointerScaleApplied"] = state.PointerScaleApplied,
         };
 
         obj["fpsRange"] = state.FpsRange is { } fr
@@ -529,6 +570,8 @@ internal sealed class AutomationServer
                 "zoom" => HandleZoom(request),
                 "bench" => HandleBench(request),
                 "toast" => HandleToast(request),
+                "key" => HandleKey(request),
+                "palette" => HandlePalette(request),
                 "tray" => AutomationProtocol.BuildError(
                     "tray: this port's tray menu is a native menu the OS owns, so it cannot be opened programmatically"),
                 _ => AutomationProtocol.BuildError($"unknown command \"{cmd}\""), // unreachable, ValidateArgs already rejected it
@@ -615,6 +658,37 @@ internal sealed class AutomationServer
             return AutomationProtocol.BuildError("bench did not finish (no frames rendered?)");
         }
         return new JsonObject { ["ok"] = true, ["bench"] = task.Result }.ToJsonString();
+    }
+
+    private string HandleKey(JsonObject request)
+    {
+        string name = (string)request["key"]!;
+        if (int.TryParse(name, out _) || !Enum.TryParse(name, ignoreCase: true, out Avalonia.Input.Key key))
+        {
+            return AutomationProtocol.BuildError($"key: unknown key name \"{name}\"");
+        }
+        var modifiers = Avalonia.Input.KeyModifiers.None;
+        if (AutomationProtocol.GetFlag(request, "ctrl")) modifiers |= Avalonia.Input.KeyModifiers.Control;
+        if (AutomationProtocol.GetFlag(request, "shift")) modifiers |= Avalonia.Input.KeyModifiers.Shift;
+        if (AutomationProtocol.GetFlag(request, "alt")) modifiers |= Avalonia.Input.KeyModifiers.Alt;
+        if (AutomationProtocol.GetFlag(request, "meta")) modifiers |= Avalonia.Input.KeyModifiers.Meta;
+        bool up = AutomationProtocol.GetFlag(request, "up");
+
+        var result = InvokeOnUi(() => OverlayController.KeyForAutomation(key, modifiers, up));
+        return result is not { } r
+            ? AutomationProtocol.BuildError("key requires an active overlay session (use trigger first)")
+            : AutomationProtocol.SerializeKeyResult(r.Handled, r.Cursor, InvokeOnUi(GetStateSnapshot));
+    }
+
+    private string HandlePalette(JsonObject request)
+    {
+        int index = AutomationProtocol.GetInt(request, "index");
+        string? error = InvokeOnUi<string?>(() => OverlayController.IsSessionActive
+            ? OverlayController.OpenPaletteReplaceForAutomation(index)
+            : "palette requires an active overlay session with a selection");
+        return error is not null
+            ? AutomationProtocol.BuildError(error)
+            : AutomationProtocol.SerializeState(InvokeOnUi(GetStateSnapshot));
     }
 
     private string HandleZoom(JsonObject request)
@@ -821,7 +895,7 @@ internal sealed class AutomationServer
                 "overlay",
                 sel is { } s ? new AutomationProtocol.SelectionDto(s.Left, s.Top, s.Width, s.Height) : null,
                 null, null, null, null, null, monitors,
-                loupe?.Radius, loupe?.Scale);
+                loupe?.Radius, loupe?.Scale, loupe?.Applied);
         }
 
         return new AutomationProtocol.StateSnapshot("idle", null, null, null, null, null, null, monitors);

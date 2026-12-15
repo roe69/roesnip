@@ -125,7 +125,12 @@ now, not four fixed chips, so `fpsRange` replaces the old `allowedFps` array) - 
 While an overlay session is up, `state` also reports `loupeRadius` (the magnifier's sample radius,
 1-15; every session opens at 15 = max zoom out) and `pointerScale` (the pointer-speed multiplier the
 mouse hook applies right now: `(2r+1)/31` floored at 0.1, and `1.0` whenever the loupe is not up,
-e.g. once a selection exists). Both are `null` outside an overlay session.
+e.g. once a selection exists), and `pointerScaleApplied` (true when the OS pointer really moves at
+`pointerScale`: the Windows hook always, Linux once the desktop setting is written - poll ~200 ms after
+a `zoom` - macOS while the cursor is detached; false while zoomed where the OS has no mechanism). All `null`
+outside an overlay session. On Linux the log shows `pointer scale F applied via <mechanism> (...)` and
+`pointer speed restored via <mechanism> (...)`, and `pointer-speed-restore.json` sits in the config
+directory while a setting is changed.
 
 #### `zoom`
 
@@ -134,7 +139,7 @@ mouse wheel uses (`OverlayWindow.ApplyLoupeRadius`), so `state` then shows the m
 `loupeRadius`/`pointerScale`. Errors outside an overlay session. The zoom is per session; nothing
 persists.
 
-#### `bench` (cross-platform app only)
+#### `bench`
 
 `{"cmd":"bench","ms":2000}` (200-8000, default 2000) moves a live selection on the overlay every
 rendered frame through the same path a drag uses, then answers
@@ -142,13 +147,39 @@ rendered frame through the same path a drag uses, then answers
 measures drawing cost without synthetic input. The first overlay after the app starts shows one
 ~110 ms gap (warm-up); compare later runs. A 120 Hz Linux desktop should reach ~120 fps.
 
-#### `toast` (cross-platform app only)
+#### `toast`
 
 `{"cmd":"toast","text":"..."}` shows an info toast through `TrayApp.ShowToast`, so its placement can
-be checked with a `screenshot` and the log line `toast placed at X,Y (source)`.
+be checked with a `screenshot` (with `"includeExcluded":true` on Windows, where toasts are excluded
+from captures) and the log line `toast placed at X,Y (source)`. Both apps show the same toast window
+(the WPF app's `App/ToastWindow.cs`), with the same modes and log lines.
 `{"cmd":"toast","mode":"whatsnew","text":"2.7.8"}` raises the post-update "what's new" toast for that
 version; `{"cmd":"toast","mode":"click"}` runs the open toast's click handler (the same one a real
 press runs), which logs `toast clicked`, closes it and opens the release page (`open url (toast click)`).
+
+#### `key`
+
+`{"cmd":"key","key":"A","ctrl":true}` feeds one key press to the active overlay window's own key
+handler (the same code a real key reaches; no OS input is sent). `key` is a key name both apps'
+`Key` enums share (`A`, `Left`, `Right`, `Up`, `Down`, `LeftShift`, `LeftCtrl`, `Escape`, `Enter`,
+`Delete`); optional `ctrl`/`shift`/`alt`/`meta` (true/false) are the held modifiers and `"up":true`
+sends a release instead. The reply is the `state` snapshot plus `handled` (the press was consumed)
+and `cursor` (the overlay cursor afterwards: the toolkit's cursor type name such as `Hand` or
+`Cross`, `tool` for a drawing tool's own cursor). Checks: `trigger`, `select`, then
+`{"cmd":"key","key":"Right","shift":true}` moves `selection.x` by 10, `"ctrl":true` grows `w`
+instead, `{"cmd":"key","key":"A","ctrl":true}` selects the whole monitor. In the Avalonia app
+`{"cmd":"key","key":"LeftShift"}` with the pointer over a placed shape's interior answers
+`"cursor":"Hand"` and the matching `"up":true` puts the previous cursor back; the WPF app reads
+the live keyboard for that cursor, so a fed Shift does not show it there.
+
+#### `palette`
+
+`{"cmd":"palette","index":0}` opens the Replace colour picker of toolbar swatch `index` (0 = first),
+the same picker its right-click "Replace..." opens, so a `screenshot` can show it. Needs an overlay
+with a selection (the toolbar is up). The WPF app opens the Windows colour dialog after replying
+(it is modal); the Avalonia app opens its own picker (saturation/value square, hue strip, hex box,
+quick-pick swatches) under the swatch, and `escape` closes it with the overlay. The WPF dialog is the
+system's own and closes with its Cancel button.
 
 #### `trigger`
 
@@ -491,6 +522,34 @@ RoeSnip.exe --auto "{\"cmd\":\"select\",\"x\":100,\"y\":-1300,\"w\":800,\"h\":60
 :: w/h echoed back unchanged (size-locked); stderr logs "recording handed off DISPLAY3 -> DISPLAY1 ..."
 ```
 
+The new app (Avalonia, every OS) does the same: a selection over several monitors records as a
+spanning take, a single-monitor take dragged onto another monitor is handed over, and `record` /
+`select` / `state` keep the wire shape above (`state.selection` is the virtual-desktop rect).
+macOS MP4 is the exception: `record` with `"format":"mp4"` on a spanning selection answers
+`MP4 across displays is not available on macOS yet...`, and an MP4 take stays on its display.
+
+Linux check in the isolated rig (two monitors side by side; `start` prints their layout):
+
+```
+tools/roesnip/isolated_gnome.sh start --monitors 1920x1080@60,1920x1080@60
+tools/roesnip/isolated_gnome.sh spawn roesnip <build>/RoeSnip --automation
+tools/roesnip/isolated_gnome.sh run <build>/RoeSnip --auto trigger
+tools/roesnip/isolated_gnome.sh consent
+tools/roesnip/isolated_gnome.sh run <build>/RoeSnip --auto '{"cmd":"select","x":1600,"y":300,"w":640,"h":360}'
+tools/roesnip/isolated_gnome.sh run <build>/RoeSnip --auto '{"cmd":"record","format":"gif"}'
+tools/roesnip/isolated_gnome.sh run <build>/RoeSnip --auto '{"cmd":"chrome","action":"start"}'
+tools/roesnip/isolated_gnome.sh run <build>/RoeSnip --auto '{"cmd":"chrome","action":"stop"}'
+tools/roesnip/isolated_gnome.sh run <build>/RoeSnip --auto '{"cmd":"chrome","action":"save","path":"/tmp/span.gif"}'
+```
+
+The log (`<rig>/config/roesnip-app/roesnip.log`) must show `recording capture started (Gif, 640x360,
+..., 2 monitor(s) [spanning])`, one `recording from the snapshot screencast, node N` per monitor and
+`spanning encoder loop exiting`; the GIF is 640x360 with both monitors' content. Handoff: select a
+rect on the first monitor, `record`, `chrome start`, then `select` the same size wholly on the
+second monitor - the log says `recording handed off A -> B`. A `select` that keeps both monitors
+but moves the seam logs `spanning recording topology rebuilt` 150 ms later. X11 cursor (XFixes) is
+not covered by the Wayland rig; on an X11 session the take logs `recording cursor from XFixes M.N`.
+
 Given the same-machine automation reliability caveat documented in the cross-monitor SELECTION
 section above (a synthetic Escape occasionally reaching `SessionKeyboardHook` mid-`InvokeOnUi`), a
 live E2E run on a busy dev box should retry a `select`/`chrome` call that comes back `ok:false`
@@ -615,6 +674,10 @@ reference) - `mode` is `idle`/`overlay` while no recording is active, and `setup
   idle (nothing to select - use `trigger` first).
 - **`escape`** - cancels the open overlay (if any) and returns to `idle`. A no-op
   (`"ok":true`) if already idle.
+- **`key`** - `{"cmd":"key","key":"Left","shift":true}`: one key through the overlay's key
+  handler, same shape and reply as the WPF app's (see `key` above).
+- **`palette`** - `{"cmd":"palette","index":0}`: opens that swatch's Replace colour picker (see
+  `palette` above).
 - **`screenshot`** - `{"cmd":"screenshot","path":"C:\\temp\\shot.png","rect":{...}}`. Captures via
   this app's OWN `CaptureService`/`SdrImage`/`PngWriter` pipeline (the same one `--capture` and
   the interactive overlay use), not a raw desktop grab - fully portable, but means an explicit

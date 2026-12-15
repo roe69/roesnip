@@ -91,6 +91,29 @@ public static class ColorFormatting
         return (h, s, v);
     }
 
+    /// <summary>Inverse of <see cref="RgbToHsv"/>: hue in degrees (wrapped), S and V clamped to
+    /// [0,1]. Used by the palette's colour picker square and hue strip.</summary>
+    public static (byte R, byte G, byte B) HsvToRgb(double h, double s, double v)
+    {
+        h = ((h % 360.0) + 360.0) % 360.0;
+        s = Math.Clamp(s, 0.0, 1.0);
+        v = Math.Clamp(v, 0.0, 1.0);
+        double c = v * s;
+        double x = c * (1.0 - Math.Abs((h / 60.0) % 2.0 - 1.0));
+        double m = v - c;
+        var (r, g, b) = (int)(h / 60.0) switch
+        {
+            0 => (c, x, 0.0),
+            1 => (x, c, 0.0),
+            2 => (0.0, c, x),
+            3 => (0.0, x, c),
+            4 => (x, 0.0, c),
+            _ => (c, 0.0, x),
+        };
+        static byte To8(double f) => (byte)Math.Clamp((int)Math.Round(f * 255.0), 0, 255);
+        return (To8(r + m), To8(g + m), To8(b + m));
+    }
+
     /// <summary>Naive (device-independent) RGB -> CMYK, the same formula every picker tool uses
     /// for a display value: K = 1 - max(R,G,B), remaining channels scaled by (1-K). All in [0,1];
     /// pure black is (0,0,0,1) by convention.</summary>

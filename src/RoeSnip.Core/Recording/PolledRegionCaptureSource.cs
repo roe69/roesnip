@@ -24,6 +24,7 @@ public sealed class PolledRegionCaptureSource : IRegionCaptureSource
     private readonly int _targetFps;
     private long _originPacked; // (left << 32) | (uint)top - Volatile-accessed, same packing as the Windows ring
     private readonly Channel<RegionCaptureFrame> _queue;
+    private readonly IPointerSpriteSource? _cursor; // drawn into each crop; owned, disposed at Stop
     private Thread? _pumpThread;
     private int _disposed;
     private int _started;
@@ -31,8 +32,9 @@ public sealed class PolledRegionCaptureSource : IRegionCaptureSource
     public bool Paused { get; set; }
     public event Action<Exception>? Faulted;
 
-    public PolledRegionCaptureSource(MonitorInfo monitor, RectPhysical selectionPx, int targetFps)
-        : this(CaptureBackendRegistry.CreateForCurrentPlatform(), monitor, selectionPx, targetFps)
+    public PolledRegionCaptureSource(MonitorInfo monitor, RectPhysical selectionPx, int targetFps,
+        IPointerSpriteSource? cursor = null)
+        : this(CaptureBackendRegistry.CreateForCurrentPlatform(), monitor, selectionPx, targetFps, cursor)
     {
     }
 
@@ -41,9 +43,11 @@ public sealed class PolledRegionCaptureSource : IRegionCaptureSource
     /// convention: a testable slice becomes a public constructor/class rather than an
     /// InternalsVisibleTo edit - see RoeSnip.Core.Recording.MultiMonitorRecording's own doc
     /// comment).</summary>
-    public PolledRegionCaptureSource(ICaptureBackend backend, MonitorInfo monitor, RectPhysical selectionPx, int targetFps)
+    public PolledRegionCaptureSource(ICaptureBackend backend, MonitorInfo monitor, RectPhysical selectionPx, int targetFps,
+        IPointerSpriteSource? cursor = null)
     {
         _backend = backend;
+        _cursor = cursor;
         _monitor = monitor;
         _monitorList = new[] { monitor };
         _regionWidth = selectionPx.Width;
@@ -112,6 +116,9 @@ public sealed class PolledRegionCaptureSource : IRegionCaptureSource
                 }
 
                 var frames = _backend.CaptureAll(_monitorList, onlyMonitorIndex: null);
+                // No presentation clock here: the screen was read somewhere inside CaptureAll, so
+                // stamp its middle (its duration varies; the start would add that as judder).
+                long stamp = now + (Stopwatch.GetTimestamp() - now) / 2;
                 if (frames.Count == 0)
                 {
                     // Backend omitted the monitor this round (transient failure) - try again next
@@ -123,8 +130,13 @@ public sealed class PolledRegionCaptureSource : IRegionCaptureSource
                 using var full = frames[0];
                 long packed = Volatile.Read(ref _originPacked);
                 int left = (int)(packed >> 32), top = (int)(uint)packed;
-                var cropped = CropFrame(full, left, top, _regionWidth, _regionHeight);
-                if (!_queue.Writer.TryWrite(new RegionCaptureFrame(cropped, now)))
+                var cropped = CropFrame(full, left, top, _regionWidth, _regionHeight, out byte[] croppedPixels);
+                if (_cursor is not null && _cursor.TryRead(out var sprite, out int px, out int py))
+                {
+                    CursorCompositor.Draw(croppedPixels, cropped.Format, cropped.Width, cropped.Height, cropped.Stride,
+                        cropped.SdrWhiteInBufferUnits, sprite, px - _monitor.BoundsPx.Left - left, py - _monitor.BoundsPx.Top - top);
+                }
+                if (!_queue.Writer.TryWrite(new RegionCaptureFrame(cropped, stamp)))
                 {
                     cropped.Dispose(); // writer already completed (Stop() raced us) - drop it
                 }
@@ -137,11 +149,11 @@ public sealed class PolledRegionCaptureSource : IRegionCaptureSource
         }
     }
 
-    private static CapturedFrame CropFrame(CapturedFrame src, int left, int top, int width, int height)
+    private static CapturedFrame CropFrame(CapturedFrame src, int left, int top, int width, int height, out byte[] pixels)
     {
         int bpp = src.BytesPerPixel;
         int stride = width * bpp;
-        var pixels = new byte[stride * height];
+        pixels = new byte[stride * height];
         for (int y = 0; y < height; y++)
         {
             var srcRow = src.Row(top + y);
@@ -156,7 +168,10 @@ public sealed class PolledRegionCaptureSource : IRegionCaptureSource
         {
             return; // idempotent
         }
-        _pumpThread?.Join(TimeSpan.FromSeconds(2));
+        if (_pumpThread?.Join(TimeSpan.FromSeconds(2)) ?? true)
+        {
+            _cursor?.Dispose(); // only once the pump that reads it is gone
+        }
         _queue.Writer.TryComplete();
     }
 

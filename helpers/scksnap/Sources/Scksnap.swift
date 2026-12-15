@@ -55,7 +55,9 @@
 //   68      4     source (UInt32): 0 = unspecified (one-shot), 1 = kept-open stream, 2 = screenshot
 //   72      4     frameAgeMs (UInt32) - stream frames: ms since the frame arrived; else 0
 //   76      8     sequence (UInt64) - stream frames: per-stream frame counter; else 0
-//   84      12    reserved (zeros)
+//   84      8     changeSequence (UInt64) - region crops: newest frame whose SCK dirty rects touched
+//                 the crop; 0 = unknown (no dirty rects, or not a region crop)
+//   92      4     changeAgeMs (UInt32) - ms since that frame arrived
 //   96      ...   pixel data, strideBytes * height bytes, row 0 = top row
 
 import AppKit
@@ -350,6 +352,8 @@ struct EncodedFrame {
     var source: UInt32 = SOURCE_UNSPECIFIED
     var ageMs: UInt32 = 0
     var sequence: UInt64 = 0
+    var changeSequence: UInt64 = 0
+    var changeAgeMs: UInt32 = 0
 }
 
 func appendLE<T: FixedWidthInteger>(_ value: T, to data: inout Data) {
@@ -377,6 +381,8 @@ func encodeFrame(_ frame: EncodedFrame, info: DisplayInfo) -> Data {
     appendLE(frame.source, to: &out)
     appendLE(frame.ageMs, to: &out)
     appendLE(frame.sequence, to: &out)
+    appendLE(frame.changeSequence, to: &out)
+    appendLE(frame.changeAgeMs, to: &out)
     out.append(Data(count: Int(HEADER_SIZE) - out.count)) // reserved padding to HEADER_SIZE
     out.append(frame.pixels)
     return out

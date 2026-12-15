@@ -62,6 +62,15 @@ public static class X11FrameWindow
             XShapeCombineRectangles(display, (nuint)window, ShapeInput, 0, 0, rects, 4, ShapeSet, Unsorted));
     }
 
+    /// <summary>Accepts pointer input on the whole window (Shift/Ctrl held: the inner moves the region).</summary>
+    public static bool SetFullInputShape(IntPtr window, int width, int height)
+    {
+        static short S(int v) => (short)Math.Clamp(v, short.MinValue, short.MaxValue);
+        short[] rects = { 0, 0, S(width), S(height) };
+        return WithDisplay(display =>
+            XShapeCombineRectangles(display, (nuint)window, ShapeInput, 0, 0, rects, 1, ShapeSet, Unsorted));
+    }
+
     private static bool WithDisplay(Action<IntPtr> action)
     {
         IntPtr display = XOpenDisplay(IntPtr.Zero);

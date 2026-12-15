@@ -52,15 +52,26 @@ public sealed class PointerDeltaScaler
     }
 }
 
-/// <summary>Installs the OS-level pointer scaling for one overlay session. Windows implements it
-/// with a WH_MOUSE_LL hook; other platforms register nothing and the overlay runs unscaled.</summary>
+/// <summary>Installs the OS-level pointer scaling for one overlay session: Windows a WH_MOUSE_LL
+/// hook, Linux the desktop's pointer speed setting, macOS an event tap plus cursor warps.</summary>
 public interface IPointerSensitivityBackend
 {
     /// <summary>Starts scaling pointer movement by whatever <paramref name="getFactor"/> returns
-    /// (1.0 = untouched). The delegate is called on the installing (UI) thread for every real mouse
-    /// move, so it must be fast and allocation-free. Dispose the result to remove the hook. Returns
-    /// null when the hook could not be installed.</summary>
+    /// (1.0 = untouched). The delegate is only called on the installing (UI) thread and must be
+    /// fast and allocation-free. Dispose the result to remove the scaling. Returns null when it
+    /// could not be installed. The result implements <see cref="IPointerScaleStatus"/>.</summary>
     IDisposable? Install(Func<double> getFactor);
+
+    /// <summary>Puts back a pointer setting a killed earlier process left changed. Called once by
+    /// the resident at start, off the UI thread.</summary>
+    void RepairLeftover() { }
+}
+
+/// <summary>What the OS applies right now, for the automation `pointerScaleApplied` field.</summary>
+public interface IPointerScaleStatus
+{
+    /// <summary>The factor the OS pointer currently moves at (1.0 = unscaled).</summary>
+    double AppliedFactor { get; }
 }
 
 /// <summary>Where the platform assembly registers its <see cref="IPointerSensitivityBackend"/>

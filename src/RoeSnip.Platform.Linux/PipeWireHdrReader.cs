@@ -217,6 +217,10 @@ internal sealed unsafe class HdrScreenCastStream : IScreenCastStream
     public string? DeadReason => _deadReason;
     public bool IsDead => _deadReason is not null;
     public long Sequence => _frames.Sequence;
+    public long PresentedNs => Volatile.Read(ref _presentedNs);
+    private long _presentedNs;
+    private readonly RoeSnip.Core.Recording.FrameNoteLog _notes = new();
+    public RoeSnip.Core.Recording.FrameNoteLog? Notes => _notes;
 
     /// <summary>The stream's buffer size once negotiated.</summary>
     public (int Width, int Height) BufferSize => (_format.Width, _format.Height);
@@ -368,18 +372,22 @@ internal sealed unsafe class HdrScreenCastStream : IScreenCastStream
             }
             // The Cursor meta rides on the buffers of the first consumer's params (the cursor reader
             // joins later), exactly as pipewiresrc asks for it on the 8-bit nodes.
+            // VideoDamage tells the recorder which frames changed its region (FrameNoteLog).
             byte[] buffers = SpaPod.DmaBufBuffersParam();
             byte[] header = SpaPod.MetaParam(SpaPod.MetaHeader, SpaPod.MetaHeaderSize);
             byte[] cursor = SpaPod.CursorMetaParam(384);
+            byte[] damage = SpaPod.MetaParam(SpaDamageMeta.MetaType, SpaDamageMeta.RegionSize * SpaDamageMeta.MaxRegions);
             fixed (byte* bp = buffers)
             fixed (byte* hp = header)
             fixed (byte* cp = cursor)
+            fixed (byte* dp = damage)
             {
-                IntPtr* list = stackalloc IntPtr[3];
+                IntPtr* list = stackalloc IntPtr[4];
                 list[0] = (IntPtr)bp;
                 list[1] = (IntPtr)hp;
                 list[2] = (IntPtr)cp;
-                pw_stream_update_params(n._stream, list, 3);
+                list[3] = (IntPtr)dp;
+                pw_stream_update_params(n._stream, list, 4);
             }
             FileLog.Write(n.Is8Bit
                 ? $"RoeSnip: 8-bit DMA-BUF stream node {n.Geometry.NodeId} negotiated BGRx {f.Width}x{f.Height}, modifier 0x{f.Modifier:X}"
@@ -393,22 +401,56 @@ internal sealed unsafe class HdrScreenCastStream : IScreenCastStream
         }
     }
 
+    /// <summary>Notes every video buffer of the batch, imports only the newest (each import ends in a
+    /// glFinish: importing a backlog one by one only made the newest frame later) and requeues all.</summary>
     private static void OnProcess(IntPtr data)
     {
         if (From(data) is not { } n || n._stream == IntPtr.Zero) return;
         try
         {
-            IntPtr b;
+            IntPtr last = IntPtr.Zero, b;
             while ((b = pw_stream_dequeue_buffer(n._stream)) != IntPtr.Zero)
             {
-                try { n.Import(*(IntPtr*)b); }
-                finally { pw_stream_queue_buffer(n._stream, b); }
+                IntPtr spa = *(IntPtr*)b;
+                if (n._notes.Watching) n._notes.Dequeued(SpaFrameClock.HeaderSeq(spa));
+                if (n.IsVideo(spa))
+                {
+                    n.NoteFrame(spa);
+                    if (last != IntPtr.Zero) pw_stream_queue_buffer(n._stream, last);
+                    last = b;
+                }
+                else
+                {
+                    pw_stream_queue_buffer(n._stream, b); // cursor-only
+                }
             }
+            if (last == IntPtr.Zero) return;
+            try { n.Import(*(IntPtr*)last); }
+            finally { pw_stream_queue_buffer(n._stream, last); }
         }
         catch (Exception ex)
         {
             n.MarkDead("process: " + ex.Message);
         }
+    }
+
+    /// <summary>A DMA-BUF buffer with picture data (mutter sends cursor-only buffers with chunk size 0).</summary>
+    private bool IsVideo(IntPtr spaBuffer)
+    {
+        if (spaBuffer == IntPtr.Zero || *(uint*)((byte*)spaBuffer + 4) < 1) return false;
+        byte* d = *(byte**)((byte*)spaBuffer + 16);
+        if (d == null || *(uint*)d != SpaPod.DataDmaBuf) return false;
+        byte* chunk = *(byte**)(d + 32);
+        return chunk != null && *(uint*)(chunk + 4) != 0;
+    }
+
+    private void NoteFrame(IntPtr spaBuffer)
+    {
+        if (!_notes.Watching) return;
+        long ptsNs = SpaFrameClock.HeaderPts(spaBuffer);
+        if (ptsNs > 0 && ptsNs < Volatile.Read(ref _minPtsNs)) return; // queued before the wake
+        var (w, h) = BufferSize;
+        SpaFrameClock.Note(_notes, spaBuffer, ptsNs > 0 ? ptsNs : SpaFrameClock.NowNs(), w, h);
     }
 
     /// <summary>spa_buffer {n_metas, n_datas, metas*, datas*}; spa_data {type, flags, i64 fd,
@@ -443,8 +485,9 @@ internal sealed unsafe class HdrScreenCastStream : IScreenCastStream
         }
         if (target is null) return;
         var watch = Stopwatch.StartNew();
+        long presentedNs = ptsNs > 0 ? ptsNs : SpaFrameClock.NowNs();
         string? error = _owner.Gl.CopyFrame(target, fd, offset, stride, modifier,
-            Is8Bit ? DmaBufGl.FourccXrgb8888 : DmaBufGl.FourccAbgr16161616F);
+            Is8Bit ? DmaBufGl.FourccXrgb8888 : DmaBufGl.FourccAbgr16161616F, presentedNs);
         if (error is not null)
         {
             if (++_importFailures >= ImportFailuresBeforeDead)
@@ -454,6 +497,7 @@ internal sealed unsafe class HdrScreenCastStream : IScreenCastStream
             return;
         }
         _importFailures = 0;
+        Volatile.Write(ref _presentedNs, presentedNs);
         if (Interlocked.Exchange(ref _firstImportLogged, 1) == 0)
         {
             FileLog.Write($"RoeSnip: HDR stream node {Geometry.NodeId} first frame imported in {watch.ElapsedMilliseconds} ms (stride {stride})");
@@ -537,12 +581,13 @@ internal sealed unsafe class HdrScreenCastStream : IScreenCastStream
 
     /// <summary>Recording path: the region tone-mapped to BGRA8 with the Core tone-mapper.</summary>
     public bool TryCopy(int srcLeft, int srcTop, int outWidth, int outHeight,
-        int monitorWidth, int monitorHeight, byte[] dest, out long sequence, out string? sizeNote)
+        int monitorWidth, int monitorHeight, byte[] dest, out long sequence, out long presentedNs, out string? sizeNote)
     {
         sizeNote = null;
+        presentedNs = 0;
         sequence = Sequence;
         if (sequence == 0 || outWidth <= 0 || outHeight <= 0) return false;
-        if (Is8Bit) return TryCopy8(srcLeft, srcTop, outWidth, outHeight, monitorWidth, monitorHeight, dest, out sizeNote);
+        if (Is8Bit) return TryCopy8(srcLeft, srcTop, outWidth, outHeight, monitorWidth, monitorHeight, dest, out presentedNs, out sizeNote);
         var (bw, bh) = BufferSize;
         var monitor = new MonitorInfo(0, "hdr", "hdr", new RectPhysical(0, 0, monitorWidth, monitorHeight),
             96, 96, 1.0, true, PqBt2020.ReferenceWhiteNits, 1000.0, false);
@@ -556,8 +601,11 @@ internal sealed unsafe class HdrScreenCastStream : IScreenCastStream
                 left = Math.Clamp(srcLeft, 0, Math.Max(0, bw - outWidth));
                 top = Math.Clamp(srcTop, 0, Math.Max(0, bh - outHeight));
                 int w = Math.Min(outWidth, bw - left), h = Math.Min(outHeight, bh - top);
-                var raw = new byte[w * h * 8];
+                // Reused: a fresh region-sized array per recorded frame is LOH churn (GC pauses).
+                if (_halfBuffer is null || _halfBuffer.Length != w * h * 8) _halfBuffer = new byte[w * h * 8];
+                var raw = _halfBuffer;
                 if (_owner.Gl.ReadHalf(_target, left, top, w, h, raw) is not null) return false;
+                presentedNs = _target.ReadPresentedNs;
                 frame = PqBt2020.CreateFrame(raw, w * 8, w, h, monitor with
                 {
                     BoundsPx = new RectPhysical(0, 0, w, h),
@@ -571,7 +619,7 @@ internal sealed unsafe class HdrScreenCastStream : IScreenCastStream
                 frame = null;
             }
         }
-        frame ??= ReadFrame(monitor, 1000.0, out _, out _);
+        frame ??= ReadFrame(monitor, 1000.0, out _, out _); // leaves presentedNs 0: the caller stamps it now
         if (frame is null) return false;
         using (frame)
         {
@@ -590,9 +638,10 @@ internal sealed unsafe class HdrScreenCastStream : IScreenCastStream
     /// <summary>8-bit stream: reads the block back as R,G,B,A bytes and writes it as BGRA with alpha 255
     /// (nearest-sampling the whole frame when the buffer is not the monitor's size).</summary>
     private bool TryCopy8(int srcLeft, int srcTop, int outWidth, int outHeight,
-        int monitorWidth, int monitorHeight, byte[] dest, out string? sizeNote)
+        int monitorWidth, int monitorHeight, byte[] dest, out long presentedNs, out string? sizeNote)
     {
         sizeNote = null;
+        presentedNs = 0;
         lock (_gate)
         {
             if (_target is null) return false;
@@ -604,6 +653,7 @@ internal sealed unsafe class HdrScreenCastStream : IScreenCastStream
             int h = same ? Math.Min(outHeight, bh - top) : bh;
             if (_rawBuffer is null || _rawBuffer.Length != w * h * 4) _rawBuffer = new byte[w * h * 4];
             if (_owner.Gl.ReadBytes(_target, left, top, w, h, _rawBuffer) is not null) return false;
+            presentedNs = _target.ReadPresentedNs;
             var src = MemoryMarshal.Cast<byte, uint>(_rawBuffer);
             var dst = MemoryMarshal.Cast<byte, uint>(dest.AsSpan());
             static uint Bgra(uint v) => (v & 0xFF00FF00u) | ((v & 0xFFu) << 16) | ((v >> 16) & 0xFFu) | 0xFF000000u;
@@ -632,6 +682,7 @@ internal sealed unsafe class HdrScreenCastStream : IScreenCastStream
     }
 
     private byte[]? _rawBuffer;
+    private byte[]? _halfBuffer;
 
     public void Dispose() => _owner.RemoveNode(this);
 }

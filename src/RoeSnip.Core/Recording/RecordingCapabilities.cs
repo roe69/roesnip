@@ -7,7 +7,11 @@ namespace RoeSnip.Core.Recording;
 /// SupportsHdrExport already gets. GIF recording itself needs no flag here -
 /// <see cref="GifVideoEncoder"/> has zero platform dependency, so it is unconditionally available on
 /// every OS.</summary>
-public sealed record RecordingCapabilities(bool SupportsMp4, bool SupportsMicrophone, bool SupportsLoopback)
+/// <param name="Mp4AcrossMonitors">False where the MP4 encoder records one display natively (macOS:
+/// the scksnap helper's single SCK stream) - an MP4 take then can neither span monitors nor move to
+/// another one mid-take. GIF takes always can.</param>
+public sealed record RecordingCapabilities(bool SupportsMp4, bool SupportsMicrophone, bool SupportsLoopback,
+    bool Mp4AcrossMonitors = true)
 {
     /// <summary>The macOS answer when the scksnap serve helper cannot run, and the Linux answer
     /// when GStreamer or an H.264 encoder is missing: recording degrades to GIF-only, silent takes; this is that degrade's own

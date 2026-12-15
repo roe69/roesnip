@@ -22,6 +22,11 @@
 //   op 8 setOrigin       i32 x | i32 y                          -> -
 //   op 9 ping            -                                      -> u32 protocol version
 //   op 10 quit           -                                      -> - (then exits)
+//   op 11 cursor         u32 displayId | u32 knownHash          -> u8 flags (1 pointer on this display,
+//                        2 image follows) | i32 x | i32 y (hotspot, display pixels) | u32 hash
+//                        [| u16 w | u16 h | u16 hotX | u16 hotY | BGRA premultiplied w*h*4]
+//                        (the image only when its hash differs from knownHash; GIF takes draw it,
+//                        snapshot streams stay cursor-free for stills)
 //
 // Requests run on two serial lanes: recording commands (4-8) in order on one, everything else on
 // the other, so a slow snapshot never delays a pause. The helper exits when stdin closes.
@@ -42,6 +47,7 @@ let OP_STOP: UInt8 = 7
 let OP_SET_ORIGIN: UInt8 = 8
 let OP_PING: UInt8 = 9
 let OP_QUIT: UInt8 = 10
+let OP_CURSOR: UInt8 = 11
 
 let EVENT_RECORDING_FAILED: UInt8 = 1
 
@@ -227,6 +233,11 @@ final class Server {
             let info = try await activeDisplay(displayId)
             return framesPayload([(info, try await snapshots.captureRegion(info: info, rect: rect))])
 
+        case OP_CURSOR:
+            let displayId = try reader.read(UInt32.self)
+            let knownHash = try reader.read(UInt32.self)
+            return await MainActor.run { cursorPayload(displayId: displayId, knownHash: knownHash) }
+
         case OP_START_RECORD:
             return try await startRecord(&reader)
 
@@ -363,6 +374,57 @@ final class Server {
     private func closeSnapshotStreams(_ reason: String) {
         snapshotLane.enqueue { await self.snapshots.closeAll(reason: reason) }
     }
+}
+
+/// op 11: the pointer on one display and the system cursor's image at that display's scale.
+@MainActor
+func cursorPayload(displayId: UInt32, knownHash: UInt32) -> Data {
+    let boundsPt = CGDisplayBounds(displayId)
+    let mode = CGDisplayCopyDisplayMode(displayId)
+    let pixelW = mode?.pixelWidth ?? CGDisplayPixelsWide(displayId)
+    let scale = boundsPt.width > 0 ? CGFloat(pixelW) / boundsPt.width : 1.0
+    let location = CGEvent(source: nil)?.location ?? .zero // global points, top-left origin
+    var flags: UInt8 = boundsPt.contains(location) ? 1 : 0
+    let x = Int32(((location.x - boundsPt.minX) * scale).rounded(.down))
+    let y = Int32(((location.y - boundsPt.minY) * scale).rounded(.down))
+
+    var image = Data()
+    var hash: UInt32 = 0
+    if let cursor = NSCursor.currentSystem,
+       let cg = cursor.image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+        let sizePt = cursor.image.size
+        let w = max(1, min(256, Int((sizePt.width * scale).rounded())))
+        let h = max(1, min(256, Int((sizePt.height * scale).rounded())))
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        let info = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let ctx = CGContext(data: buffer.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: info) else { return false }
+            ctx.interpolationQuality = .high
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        if drawn {
+            // FNV-1a over the size and pixels: the app asks for the image again only when it changes.
+            hash = 2166136261
+            for b in [UInt8(w & 0xff), UInt8(h & 0xff)] + pixels { hash = (hash ^ UInt32(b)) &* 16777619 }
+            if hash != knownHash {
+                flags |= 2
+                appendLE(UInt16(w), to: &image)
+                appendLE(UInt16(h), to: &image)
+                appendLE(UInt16(clamping: Int((cursor.hotSpot.x * scale).rounded())), to: &image)
+                appendLE(UInt16(clamping: Int((cursor.hotSpot.y * scale).rounded())), to: &image)
+                image.append(contentsOf: pixels)
+            }
+        }
+    }
+
+    var out = Data([flags])
+    appendLE(x, to: &out)
+    appendLE(y, to: &out)
+    appendLE(hash, to: &out)
+    out.append(image)
+    return out
 }
 
 var serveActivity: NSObjectProtocol?

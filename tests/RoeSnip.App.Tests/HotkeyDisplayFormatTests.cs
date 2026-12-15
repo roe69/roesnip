@@ -55,8 +55,12 @@ public class HotkeyDisplayFormatTests
     [InlineData(0u, 0x2Cu, "PrintScreen")] // VkSnapshot
     public void DescribeHotkey_OrdersModifiersThenKey(uint modifiers, uint virtualKey, string expected)
     {
-        Assert.Equal(expected, HotkeyDisplayFormat.DescribeHotkey(modifiers, virtualKey));
+        Assert.Equal(expected, HotkeyDisplayFormat.DescribeHotkey(modifiers, virtualKey, macOS: false));
     }
+
+    [Fact]
+    public void DescribeHotkey_MacDefaultReadsCmd() =>
+        Assert.Equal("Cmd+Shift+2", HotkeyDisplayFormat.DescribeHotkey(HotkeyManager.ModWin | HotkeyManager.ModShift, 0x32u, macOS: true));
 
     [Theory]
     [InlineData(HotkeyManager.ModControl, 0x55u, false, "Ctrl+U")]

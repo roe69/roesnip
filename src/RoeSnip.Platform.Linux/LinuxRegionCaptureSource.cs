@@ -7,7 +7,7 @@ using RoeSnip.Core.Recording;
 namespace RoeSnip.Platform.Linux;
 
 /// <summary>Wayland recording source: crops frames straight out of a screencast stream on the
-/// <see cref="RecordingSchedule"/> cadence, emitting only when the stream delivered a new frame
+/// <see cref="PresentedFrameSchedule"/> cadence, emitting only when the stream delivered a new frame
 /// (same as WGC, which only fires on change). Uses the already-allowed
 /// <see cref="ScreenCastSession.Snapshot"/> session, so a recording never opens a second share
 /// dialog. Its pixels have no cursor, so the sprite from the session's cursor metadata
@@ -105,11 +105,29 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
     private void PumpLoop()
     {
         var stream = _stream!;
-        var schedule = new RecordingSchedule(_targetFps, Stopwatch.Frequency);
+        // Selected and stamped on mutter's presentation clock (Header meta pts), not the poll time.
+        var schedule = new PresentedFrameSchedule(_targetFps, Stopwatch.Frequency);
         int pollMs = Math.Clamp(250 / Math.Max(1, _targetFps), 2, 50);
-        long lastSequence = -1;
+        var poll = TimeSpan.FromMilliseconds(pollMs);
+        long lastSequence = -1; // last frame copied
+        long seenSequence = -1; // last frame fed to the cadence estimate
         long lastPacked = long.MinValue;
         PipeWireCursorReader.State? lastCursor = null;
+        // Every buffer's pts and region damage (also frames never read): the stream and content cadence.
+        var notes = stream.Notes;
+        var noteBuffer = new FrameNote[64];
+        long watchedPacked = long.MinValue;
+        void DrainNotes(long at)
+        {
+            int count;
+            while ((count = notes!.Drain(noteBuffer)) > 0)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    schedule.Observe(SpaFrameClock.ToTicks(noteBuffer[i].PresentedNs), at, 1, noteBuffer[i].Change);
+                }
+            }
+        }
         try
         {
             while (Volatile.Read(ref _stopped) == 0)
@@ -120,26 +138,63 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
                 }
                 long packed = Volatile.Read(ref _originPacked);
                 var cursor = _live?.Cursor?.Get(_nodeId);
-                if (Paused || (stream.Sequence == lastSequence && packed == lastPacked && ReferenceEquals(cursor, lastCursor)))
+                if (Paused)
                 {
+                    schedule.Restart();
                     Thread.Sleep(pollMs);
                     continue;
                 }
-                long now = Stopwatch.GetTimestamp();
-                if (!schedule.ShouldAccept(now))
+                if (notes is not null && packed != watchedPacked)
                 {
-                    Thread.Sleep(pollMs);
+                    notes.Watch((int)(packed >> 32), (int)(uint)packed, _width, _height,
+                        _monitor.BoundsPx.Width, _monitor.BoundsPx.Height);
+                    watchedPacked = packed;
+                }
+                long now = Stopwatch.GetTimestamp();
+                long seq = stream.Sequence;
+                long videoPts = SpaFrameClock.ToTicks(stream.PresentedNs);
+                if (notes is not null)
+                {
+                    DrainNotes(now);
+                }
+                else if (seq != seenSequence)
+                {
+                    schedule.Observe(videoPts, now, seenSequence < 0 ? 1 : (int)Math.Min(seq - seenSequence, 1000));
+                    seenSequence = seq;
+                }
+                bool newVideo = seq != lastSequence;
+                bool moved = packed != lastPacked;
+                bool newCursor = !ReferenceEquals(cursor, lastCursor);
+                // A move or cursor-only change has no compositor pts: 0 stamps it now.
+                long presented = newVideo && !moved ? videoPts : 0;
+                if ((!newVideo && !moved && !newCursor) || !schedule.IsDue(presented, now))
+                {
+                    // Wake on the next frame's arrival rather than a fixed sleep: a late look
+                    // copies a newer frame than the due one and breaks the cadence.
+                    stream.WaitForFrameAfter(seq, poll);
                     continue;
                 }
 
                 int left = (int)(packed >> 32), top = (int)(uint)packed;
                 var pixels = new byte[_width * _height * 4];
                 if (!stream.TryCopy(left, top, _width, _height, _monitor.BoundsPx.Width, _monitor.BoundsPx.Height,
-                        pixels, out long sequence, out _))
+                        pixels, out long sequence, out long presentedNs, out _))
                 {
                     Thread.Sleep(pollMs);
                     continue;
                 }
+                // The read can hold a newer frame than the one judged due; stamp what was read.
+                long copiedPts = sequence != lastSequence && !moved ? SpaFrameClock.ToTicks(presentedNs) : 0;
+                if (notes is not null)
+                {
+                    DrainNotes(now); // the copied frame was noted before it was imported
+                }
+                else if (copiedPts > 0 && sequence != seenSequence)
+                {
+                    schedule.Observe(copiedPts, now, (int)Math.Min(Math.Max(1, sequence - seenSequence), 1000));
+                    seenSequence = sequence;
+                }
+                long stamp = schedule.Accept(copiedPts, now, sourceFrame: copiedPts > 0);
                 lastSequence = sequence;
                 lastPacked = packed;
                 lastCursor = cursor;
@@ -150,7 +205,7 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
                 }
                 var frame = new CapturedFrame(FrameFormat.Bgra8Srgb, _width, _height, _width * 4, pixels,
                     _monitor, sdrWhiteInBufferUnits: 1.0);
-                if (!_queue.Writer.TryWrite(new RegionCaptureFrame(frame, now)))
+                if (!_queue.Writer.TryWrite(new RegionCaptureFrame(frame, stamp, schedule.Pacing)))
                 {
                     frame.Dispose();
                 }
@@ -159,6 +214,17 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
         catch (Exception ex)
         {
             Faulted?.Invoke(ex);
+        }
+        finally
+        {
+            if (notes is not null)
+            {
+                // Missed = queued by mutter, never dequeued here (consumer-side loss); frames mutter
+                // itself skipped ("too early" throttle) leave no sequence gap.
+                var (dequeued, missed) = notes.Buffers;
+                FileLog.Write($"RoeSnip: recording node {_nodeId} buffers: {dequeued} dequeued, {missed} missed (sequence gaps)");
+                notes.Stop();
+            }
         }
     }
 
@@ -178,7 +244,15 @@ file static class ModuleInit
 #pragma warning disable CA2255
     [System.Runtime.CompilerServices.ModuleInitializer]
 #pragma warning restore CA2255
-    internal static void Init() => RegionCaptureSourceRegistry.Register(
-        () => OperatingSystem.IsLinux() && ScreenCastSession.IsWaylandSession,
-        (monitor, selectionPx, targetFps) => LinuxRegionCaptureSource.Create(monitor, selectionPx, targetFps));
+    internal static void Init()
+    {
+        RegionCaptureSourceRegistry.Register(
+            () => OperatingSystem.IsLinux() && ScreenCastSession.IsWaylandSession,
+            (monitor, selectionPx, targetFps) => LinuxRegionCaptureSource.Create(monitor, selectionPx, targetFps));
+        // X11 session: XGetImage frames have no pointer; XFixes supplies it.
+        RegionCaptureSourceRegistry.Register(
+            () => OperatingSystem.IsLinux() && !ScreenCastSession.IsWaylandSession,
+            (monitor, selectionPx, targetFps) => new PolledRegionCaptureSource(monitor, selectionPx, targetFps,
+                OperatingSystem.IsLinux() ? X11CursorImage.TryOpen() : null));
+    }
 }

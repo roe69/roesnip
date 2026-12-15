@@ -725,9 +725,10 @@ public sealed class RecordingChrome : Window
         int w = Math.Max(1, (int)Math.Ceiling(desired.Width * scale));
         int h = Math.Max(1, (int)Math.Ceiling(desired.Height * scale));
 
-        var bounds = _monitor.BoundsPx;
-        var selection = new PixelRect(bounds.Left + _selectionPx.Left, bounds.Top + _selectionPx.Top,
+        var origin = _monitor.BoundsPx;
+        var selection = new PixelRect(origin.Left + _selectionPx.Left, origin.Top + _selectionPx.Top,
             _selectionPx.Width, _selectionPx.Height);
+        var bounds = PlacementBounds(selection);
 
         // Each state has a different size; keep the side picked first while it still fits so the
         // panel does not jump between below, the right and another monitor across states.
@@ -786,9 +787,28 @@ public sealed class RecordingChrome : Window
         ApplyState();
     }
 
+    /// <summary>The monitor the panel sits on next to the selection: the one holding most of it
+    /// (a region can span monitors or have moved off the one it was drawn on).</summary>
+    private RectPhysical PlacementBounds(PixelRect selection)
+    {
+        RectPhysical best = _monitor.BoundsPx;
+        long bestArea = 0;
+        foreach (var screen in Screens.All)
+        {
+            var i = screen.Bounds.Intersect(selection);
+            long area = (long)i.Width * i.Height;
+            if (area > bestArea)
+            {
+                bestArea = area;
+                best = RectPhysical.FromSize(screen.Bounds.X, screen.Bounds.Y, screen.Bounds.Width, screen.Bounds.Height);
+            }
+        }
+        return best;
+    }
+
     private bool TryAnchor(Anchor anchor, PixelRect selection, int w, int h, out PixelPoint position)
     {
-        var b = _monitor.BoundsPx;
+        var b = PlacementBounds(selection);
         int clampX = Math.Clamp(selection.X, b.Left, Math.Max(b.Left, b.Right - w));
         int clampY = Math.Clamp(selection.Y, b.Top, Math.Max(b.Top, b.Bottom - h));
         position = anchor switch

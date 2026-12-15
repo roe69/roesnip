@@ -193,7 +193,9 @@ public static class AppComposition
     // Recording package isn't present in this build (mirrors every other optional hook here) - a
     // Record request against a null hook surfaces as an ordinary error balloon rather than a crash,
     // same as RunOverlay being null.
-    public static Action<MonitorInfo, RectPhysical, RoeSnip.Core.Recording.RecordingFormat, RoeSnipSettings, ITrayNotifier?>? StartRecording { get; set; }
+    // Args: the selection's origin monitor, every captured monitor, the selection relative to the
+    // first (it may extend onto the others: a spanning take), format, settings, notifier.
+    public static Action<MonitorInfo, IReadOnlyList<MonitorInfo>, RectPhysical, RoeSnip.Core.Recording.RecordingFormat, RoeSnipSettings, ITrayNotifier?>? StartRecording { get; set; }
 
     // Set by AppShell/ElevationManager.cs (item 15) via [ModuleInitializer]. Hidden CLI verbs used
     // only for the UAC round-trip when SettingsWindow's "Run as administrator" checkbox is toggled
@@ -202,6 +204,13 @@ public static class AppComposition
     // WPF app's own AppComposition.RunEnableElevatedStartupCli/RunDisableElevatedStartupCli.
     public static Func<int>? RunEnableElevatedStartupCli { get; set; }
     public static Func<int>? RunDisableElevatedStartupCli { get; set; }
+
+    // Windows overlay keyboard focus (Platform.Windows OverlayForeground, wired by
+    // Program.RegisterPlatformHooks): the tiered foreground claim, the foreground test and the
+    // session key hook (vk, MOD_* flags -> swallow). Null on Linux/macOS.
+    internal static Func<IntPtr, string, bool>? ClaimForeground { get; set; }
+    internal static Func<IntPtr, bool>? IsForeground { get; set; }
+    internal static Func<Func<uint, uint, bool>, IDisposable?>? InstallSessionKeyHook { get; set; }
 
     // Set by AppShell/TrayApp.cs (WP-X2) via [ModuleInitializer].
     public static Func<string[], int>? RunTrayApp { get; set; }
@@ -387,8 +396,9 @@ public static class AppComposition
     // 13b) forces a synchronous check-and-apply against the installed copy and exits - mirrors
     // the WPF app's TrayApp.Run, which never routes either flag through its own "unknown argument"
     // rejection - allowlisted here so a resident launched with one isn't rejected as a bad CLI arg
-    // before AppShell/TrayApp.cs ever gets a chance to check for it.
-    private static readonly string[] HiddenFlags = { "--automation", "--self-update-now" };
+    // before AppShell/TrayApp.cs ever gets a chance to check for it. --signal-capture (as in the
+    // WPF app) asks a running resident to snip and exits; it never starts one.
+    private static readonly string[] HiddenFlags = { "--automation", "--self-update-now", "--signal-capture" };
 
     /// <summary>Entry point for launching the tray app (no CLI args, or exactly one hidden flag
     /// from <see cref="HiddenFlags"/>). If RunTrayApp is null (AppShell not present in this
@@ -505,6 +515,7 @@ public static class AppComposition
         // IsCaptureBusy doc comment above) - RecordingOrchestrator.OnEnded is what eventually calls
         // CaptureGate.Exit()/IdleMemoryTrimmer.Schedule() once the whole recording is truly over.
         bool handedOffToRecording = false;
+        bool dimShown = false; // Linux/macOS dim after the capture read (OverlayController.TryShowDimAfterCapture)
 
         bool entered = AppShell.CaptureGate.TryEnter();
         if (!entered && AppShell.CaptureGate.HeldByWarmup)
@@ -559,7 +570,14 @@ public static class AppComposition
             // CaptureAll on its own background thread), so hop it to the pool and keep the UI
             // thread pumping; the await resumes on the captured UI context for RunOverlay below.
             var captureService = new CaptureService();
-            var captureTask = Task.Run(() => captureService.CaptureAll());
+            // Linux has no per-window capture exclusion: our own windows leave the screen first.
+            var hidden = AppShell.CaptureWindowHider.HideVisible();
+            var captureTask = Task.Run(() =>
+            {
+                hidden?.WaitUntilOffScreen();
+                return captureService.CaptureAll();
+            });
+            if (hidden is not null) _ = captureTask.ContinueWith(_ => hidden.Reshow(), TaskScheduler.Default);
 
             // Deadline, not a cancel (native driver calls aren't cancellable): a capture still
             // running after this long is wedged (post-resume worst case of every real timeout in
@@ -618,10 +636,19 @@ public static class AppComposition
                 // HDR monitors is tens of milliseconds of pure compute the dispatcher doesn't
                 // need to eat.
                 var previews = new SdrImage[frames.Count];
-                await Task.Run(() => Parallel.For(0, frames.Count, i =>
+                var toneMapTask = Task.Run(() => Parallel.For(0, frames.Count, i =>
                 {
                     previews[i] = SdrImage.FromCapturedFrame(frames[i], toneMapOpts);
                 }));
+                // Linux/macOS: the dim goes up now that the pixels are read, while the tone map
+                // runs (Windows showed its flash at the trigger). Released in the finally below.
+                var capturedMonitors = new List<MonitorInfo>(frames.Count);
+                foreach (var captured in frames)
+                {
+                    capturedMonitors.Add(captured.Monitor);
+                }
+                dimShown = Overlay.OverlayController.TryShowDimAfterCapture(capturedMonitors);
+                await toneMapTask;
 
                 var monitorsWithPreview = new List<(CapturedFrame Frame, SdrImage Preview)>(frames.Count);
                 for (int i = 0; i < frames.Count; i++)
@@ -646,7 +673,12 @@ public static class AppComposition
                 {
                     if (StartRecording is not null)
                     {
-                        StartRecording(result.Monitor, result.SelectionPx, rec.Format, settings, notifier);
+                        // A spanning selection travels as virtual-desktop pixels; the session keeps
+                        // it relative to the primary window's monitor.
+                        var selectionPx = result.SpanningVirtualSelectionPx is { } spanAbs
+                            ? RoeSnip.Core.Recording.MultiMonitorRecording.ToMonitorRelative(spanAbs, result.Monitor)
+                            : result.SelectionPx;
+                        StartRecording(result.Monitor, capturedMonitors, selectionPx, rec.Format, settings, notifier);
                         handedOffToRecording = true;
                     }
                     else
@@ -743,6 +775,19 @@ public static class AppComposition
         }
         finally
         {
+            if (dimShown)
+            {
+                // Backstop: the session closes the dim once its overlay is up; this covers a flow
+                // that failed between the read and the overlay. ReleaseFlash is UI-thread only.
+                if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+                {
+                    Overlay.OverlayController.ReleaseFlash();
+                }
+                else
+                {
+                    Avalonia.Threading.Dispatcher.UIThread.Post(Overlay.OverlayController.ReleaseFlash);
+                }
+            }
             if (!handedOffToRecording)
             {
                 AppShell.CaptureGate.Exit();
@@ -852,7 +897,7 @@ public static class AppComposition
         Console.Error.WriteLine("  --capture        Capture and save a screenshot without showing any UI.");
         Console.Error.WriteLine("    --monitor N    Capture only monitor N (0-based).");
         Console.Error.WriteLine("    --out path     Output PNG path (default: roesnip_capture_monitorN.png).");
-        Console.Error.WriteLine("    --jxr          Also save the untouched HDR original as .jxr (Windows only).");
+        Console.Error.WriteLine("    --jxr          Also save the untouched HDR original as .jxr.");
         Console.Error.WriteLine("  capture          Trigger the interactive capture flow in the running instance");
         Console.Error.WriteLine("                   (or start a resident instance and capture). On Wayland this is");
         Console.Error.WriteLine("                   the primary activation path - global hotkeys aren't available,");
@@ -954,6 +999,9 @@ public static class Program
             // multi-monitor overlay (14.7 MB per 2560x1440 monitor), so Skia evicted and
             // re-uploaded them on every frame of a drag.
             .With(new SkiaOptions { MaxGpuResourceSizeBytes = 512L * 1024 * 1024 })
+            // macOS: tray-only like the Windows app (accessory activation policy, no Dock icon);
+            // Info.plist's LSUIElement keeps the Dock icon from flashing at launch.
+            .With(new MacOSPlatformOptions { ShowInDock = false })
             .AfterPlatformServicesSetup(_ =>
             {
 #if LINUX_BACKEND
@@ -1004,6 +1052,10 @@ public static class Program
         AppComposition.WriteHdrExport = RoeSnip.Platform.Windows.JxrWriter.Write;
         // Cross-monitor selection (item 09) HDR save - see WriteHdrExportSpanning's own doc comment.
         AppComposition.WriteHdrExportSpanning = RoeSnip.Platform.Windows.JxrWriter.WriteSpanning;
+        // Overlay keyboard focus (WPF ForegroundActivator + SessionKeyboardHook).
+        AppComposition.ClaimForeground = RoeSnip.Platform.Windows.OverlayForeground.Claim;
+        AppComposition.IsForeground = RoeSnip.Platform.Windows.OverlayForeground.IsForeground;
+        AppComposition.InstallSessionKeyHook = RoeSnip.Platform.Windows.OverlayForeground.InstallSessionKeyHook;
 #else
         // Linux and macOS write the same 128bppRGBAFloat scRGB .jxr through the bundled JxrEncApp;
         // without it (a dev build) the Save HDR button and the auto copy stay off.

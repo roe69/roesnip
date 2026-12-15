@@ -5,13 +5,15 @@ using RoeSnip.Core.Capture;
 namespace RoeSnip.Core.Recording;
 
 /// <summary>One capture-cropped frame delivered from an <see cref="IRegionCaptureSource"/>, alongside
-/// the tick timestamp its copy was ISSUED at - not necessarily when it was actually read back off the
-/// GPU (see <see cref="RoeSnip.Platform.Windows.WindowsRegionCaptureSource"/>'s own doc comment, in
+/// the Stopwatch tick its content was PRESENTED at by the compositor where the backend reports it
+/// (<see cref="PresentedFrameSchedule"/>), else when it was taken - never when it was read back off
+/// the GPU (see <see cref="RoeSnip.Platform.Windows.WindowsRegionCaptureSource"/>'s own doc comment, in
 /// RoeSnip.Platform.Windows, for why that distinction matters for the ring's own stall-avoidance).
 /// Mirrors the WPF app's own internal <c>QueuedFrame</c> (Recording/RegionRecorder.cs) - public here
 /// because the producer (a Platform.* assembly) and the consumer (RoeSnip.App's own RegionRecorder)
-/// live in different assemblies.</summary>
-public readonly record struct RegionCaptureFrame(CapturedFrame Frame, long TimestampTicks);
+/// live in different assemblies. <see cref="Source"/> is the schedule's cadence numbers for the
+/// pacing log line (default = not reported).</summary>
+public readonly record struct RegionCaptureFrame(CapturedFrame Frame, long TimestampTicks, SourcePacing Source = default);
 
 /// <summary>The per-OS entry point for CONTINUOUS, region-cropped capture during a recording take -
 /// mirrors <see cref="RoeSnip.Core.Capture.ICaptureBackend"/>'s per-OS-entry-point shape, but for a
@@ -58,6 +60,19 @@ public interface IRegionCaptureSource : IDisposable
 
     /// <summary>Stops producing frames and completes <see cref="Frames"/>. Idempotent.</summary>
     void Stop();
+
+    /// <summary>Spanning takes: a source whose first captured frame can stay unread until a second
+    /// one arrives (the Windows staging ring) pushes it out now, so a static monitor's part of the
+    /// canvas is not left black. True when a frame was queued.</summary>
+    bool TryFlushPendingInitialFrame() => false;
+}
+
+/// <summary>Where the pointer is (hotspot, virtual-desktop physical px) and what it looks like, for
+/// a source whose frames carry no cursor. Read only from the owning source's capture thread.</summary>
+public interface IPointerSpriteSource : IDisposable
+{
+    /// <summary>False when the pointer cannot be read right now (the frame then has no cursor).</summary>
+    bool TryRead(out CursorSprite sprite, out int x, out int y);
 }
 
 /// <summary>Selects the <see cref="IRegionCaptureSource"/> implementation for the OS actually
