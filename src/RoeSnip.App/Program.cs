@@ -387,8 +387,9 @@ public static class AppComposition
     // 13b) forces a synchronous check-and-apply against the installed copy and exits - mirrors
     // the WPF app's TrayApp.Run, which never routes either flag through its own "unknown argument"
     // rejection - allowlisted here so a resident launched with one isn't rejected as a bad CLI arg
-    // before AppShell/TrayApp.cs ever gets a chance to check for it.
-    private static readonly string[] HiddenFlags = { "--automation", "--self-update-now" };
+    // before AppShell/TrayApp.cs ever gets a chance to check for it. --signal-capture (as in the
+    // WPF app) asks a running resident to snip and exits; it never starts one.
+    private static readonly string[] HiddenFlags = { "--automation", "--self-update-now", "--signal-capture" };
 
     /// <summary>Entry point for launching the tray app (no CLI args, or exactly one hidden flag
     /// from <see cref="HiddenFlags"/>). If RunTrayApp is null (AppShell not present in this
@@ -559,7 +560,14 @@ public static class AppComposition
             // CaptureAll on its own background thread), so hop it to the pool and keep the UI
             // thread pumping; the await resumes on the captured UI context for RunOverlay below.
             var captureService = new CaptureService();
-            var captureTask = Task.Run(() => captureService.CaptureAll());
+            // Linux has no per-window capture exclusion: our own windows leave the screen first.
+            var hidden = AppShell.CaptureWindowHider.HideVisible();
+            var captureTask = Task.Run(() =>
+            {
+                hidden?.WaitUntilOffScreen();
+                return captureService.CaptureAll();
+            });
+            if (hidden is not null) _ = captureTask.ContinueWith(_ => hidden.Reshow(), TaskScheduler.Default);
 
             // Deadline, not a cancel (native driver calls aren't cancellable): a capture still
             // running after this long is wedged (post-resume worst case of every real timeout in
@@ -852,7 +860,7 @@ public static class AppComposition
         Console.Error.WriteLine("  --capture        Capture and save a screenshot without showing any UI.");
         Console.Error.WriteLine("    --monitor N    Capture only monitor N (0-based).");
         Console.Error.WriteLine("    --out path     Output PNG path (default: roesnip_capture_monitorN.png).");
-        Console.Error.WriteLine("    --jxr          Also save the untouched HDR original as .jxr (Windows only).");
+        Console.Error.WriteLine("    --jxr          Also save the untouched HDR original as .jxr.");
         Console.Error.WriteLine("  capture          Trigger the interactive capture flow in the running instance");
         Console.Error.WriteLine("                   (or start a resident instance and capture). On Wayland this is");
         Console.Error.WriteLine("                   the primary activation path - global hotkeys aren't available,");
@@ -954,6 +962,9 @@ public static class Program
             // multi-monitor overlay (14.7 MB per 2560x1440 monitor), so Skia evicted and
             // re-uploaded them on every frame of a drag.
             .With(new SkiaOptions { MaxGpuResourceSizeBytes = 512L * 1024 * 1024 })
+            // macOS: tray-only like the Windows app (accessory activation policy, no Dock icon);
+            // Info.plist's LSUIElement keeps the Dock icon from flashing at launch.
+            .With(new MacOSPlatformOptions { ShowInDock = false })
             .AfterPlatformServicesSetup(_ =>
             {
 #if LINUX_BACKEND

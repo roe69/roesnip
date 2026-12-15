@@ -116,6 +116,16 @@ public sealed class TrayApp : ITrayNotifier
             return code;
         }
 
+        if (Array.IndexOf(args, "--signal-capture") >= 0)
+        {
+            // Same as the WPF app: poke a running resident to snip, never start one.
+            if (SingleInstance.IsResidentRunning())
+            {
+                SingleInstance.SignalExistingInstance(InstanceSignal.TriggerCapture);
+            }
+            return 0;
+        }
+
         return RunResident(InstanceSignal.None);
     }
 
@@ -647,6 +657,10 @@ public sealed class TrayApp : ITrayNotifier
         window.Closed += (_, _) => _openSettingsWindow = null;
         _openSettingsWindow = window;
         window.Show();
+        if (OperatingSystem.IsMacOS())
+        {
+            window.Activate(); // tray-only (no Dock icon): bring the app and the window to the front
+        }
         if (focusInstantCapture)
         {
             window.FocusInstantCapture();
@@ -723,6 +737,12 @@ public sealed class TrayApp : ITrayNotifier
         }
         RoeSnip.Platform.Windows.SuspendResumeNotifications.Unregister();
         RoeSnip.Platform.Windows.DisplayStateNotifications.Unregister();
+#endif
+#if LINUX_BACKEND
+        if (OperatingSystem.IsLinux())
+        {
+            RoeSnip.Platform.Linux.SleepResumeWatch.Unregister();
+        }
 #endif
         if (_trayIcon is not null)
         {
@@ -804,6 +824,12 @@ public sealed class TrayApp : ITrayNotifier
         RoeSnip.Platform.Windows.SuspendResumeNotifications.Register(OnSystemResumed);
         RoeSnip.Platform.Windows.DisplayStateNotifications.Register(OnConsoleDisplayState);
 #endif
+#if LINUX_BACKEND
+        if (OperatingSystem.IsLinux())
+        {
+            RoeSnip.Platform.Linux.SleepResumeWatch.Register(OnLinuxResumed);
+        }
+#endif
 
         var thread = new Thread(RunWarmup)
         {
@@ -813,6 +839,62 @@ public sealed class TrayApp : ITrayNotifier
         };
         thread.Start();
     }
+
+#if LINUX_BACKEND
+    private long _lastLinuxResumeTick;
+
+    /// <summary>Linux resume (logind PrepareForSleep(false)), the counterpart of OnSystemResumed:
+    /// note the resume, let the outputs settle, then one throwaway background capture so a stream
+    /// that died across the sleep is found (and marked for reopening) now, not on the user's next
+    /// capture. Skipped when the screencast is closed: GNOME closes it at lock, and a reopen asked
+    /// from here would hang behind the lock screen - the next capture reopens it.</summary>
+    [SupportedOSPlatform("linux")]
+    private void OnLinuxResumed(string source)
+    {
+        long now = Environment.TickCount64;
+        long last = Interlocked.Exchange(ref _lastLinuxResumeTick, now);
+        if (last != 0 && now - last < 10_000)
+        {
+            return;
+        }
+
+        FileLog.Write($"RoeSnip: system resumed from sleep ({source}); scheduling capture-stack re-warm.");
+        RoeSnip.Core.Capture.CaptureCache.NotePowerResume();
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(3));
+            if (RoeSnip.Platform.Linux.SleepResumeWatch.ScreenCastClosed)
+            {
+                FileLog.Write("RoeSnip: post-resume re-warm skipped: the screencast is closed (the next capture reopens it).");
+            }
+            else if (!CaptureGate.TryEnter())
+            {
+                FileLog.Write("RoeSnip: post-resume re-warm skipped: a capture is running.");
+            }
+            else
+            {
+                CaptureGate.HeldByWarmup = true;
+                try
+                {
+                    using var background = CaptureContext.BeginBackground();
+                    var frames = new CaptureService().CaptureAll();
+                    foreach (var frame in frames) frame.Dispose();
+                    FileLog.Write($"RoeSnip: post-resume capture-stack re-warm done ({frames.Count} monitors).");
+                }
+                catch (Exception ex)
+                {
+                    FileLog.Write($"RoeSnip: post-resume re-warm failed (non-fatal): {ex.Message}");
+                }
+                finally
+                {
+                    CaptureGate.HeldByWarmup = false;
+                    CaptureGate.Exit();
+                }
+            }
+            RefreshMonitorCacheInBackground(prewarmFlash: true);
+        });
+    }
+#endif
 
 #if WINDOWS
     /// <summary>Resume-from-sleep recovery (see the PowerModeChanged subscription in StartWarmup).
@@ -1770,17 +1852,13 @@ public sealed class TrayApp : ITrayNotifier
     /// dims the whole desktop - and the resident is the only part of the app that outlives a
     /// capture. Ported from the WPF app's own tray menu, with two differences forced by this port:
     /// a native menu has no "about to open" hook, so the items are pushed (LastCapture.Changed)
-    /// rather than refreshed lazily, and Copy again is only offered where a windowless copy can
-    /// actually work (ClipboardService.CanCopyImageWithoutWindow - not X11).</summary>
+    /// rather than refreshed lazily.</summary>
     private void BuildKeptCaptureItems(NativeMenu menu)
     {
         _trayMenu = menu;
 
-        if (ClipboardService.CanCopyImageWithoutWindow)
-        {
-            _copyAgainItem = new NativeMenuItem("Copy again");
-            _copyAgainItem.Click += (_, _) => CopyKeptCapture();
-        }
+        _copyAgainItem = new NativeMenuItem("Copy again");
+        _copyAgainItem.Click += (_, _) => CopyKeptCapture();
         _saveLastItem = new NativeMenuItem("Save last capture");
         _saveLastItem.Click += (_, _) => SaveKeptCapture(null);
 
@@ -1841,24 +1919,36 @@ public sealed class TrayApp : ITrayNotifier
         {
             return "no capture is being kept (take one first)";
         }
-        if (!ClipboardService.CanCopyImageWithoutWindow)
-        {
-            return "this platform's clipboard needs a window to own the copy";
-        }
 
+        Task copy;
         try
         {
-            ClipboardService.CopyImageWithoutWindow(new SdrImage(kept.Width, kept.Height, kept.Pixels));
-            FileLog.Write($"RoeSnip: the kept capture ({kept.Describe()}) was copied to the clipboard again");
-            ShowToast($"Copied the last capture ({kept.Describe()}) to the clipboard.", isError: false, durationMs: 3000, onClick: null);
-            return null;
+            copy = ClipboardService.CopyImageFromResidentAsync(new SdrImage(kept.Width, kept.Height, kept.Pixels));
         }
         catch (Exception ex)
+        {
+            copy = Task.FromException(ex);
+        }
+        // Windows/macOS finish synchronously; the X11 copy may complete later on the UI thread.
+        if (copy.IsCompleted)
+        {
+            return FinishKeptCopy(copy, kept);
+        }
+        copy.ContinueWith(t => FinishKeptCopy(t, kept), TaskScheduler.FromCurrentSynchronizationContext());
+        return null;
+    }
+
+    private string? FinishKeptCopy(Task copy, KeptCapture kept)
+    {
+        if (copy.Exception?.GetBaseException() is { } ex)
         {
             FileLog.Write($"RoeSnip: re-copying the kept capture failed: {ex}");
             ShowError($"Could not copy the last capture: {ex.Message}");
             return $"copying the kept capture failed: {ex.Message}";
         }
+        FileLog.Write($"RoeSnip: the kept capture ({kept.Describe()}) was copied to the clipboard again");
+        ShowToast($"Copied the last capture ({kept.Describe()}) to the clipboard.", isError: false, durationMs: 3000, onClick: null);
+        return null;
     }
 
     /// <summary>Writes the kept capture as a PNG. No file picker: this is a recovery action taken
@@ -2016,6 +2106,9 @@ public sealed class TrayApp : ITrayNotifier
             };
             _openToastClick = click;
 
+            // Kept out of captures: WDA on Windows, hidden around a Linux capture.
+            window.Opened += (_, _) => WindowCaptureExclusion.Apply(window);
+            CaptureWindowHider.Track(window);
             window.Show();
             timer.Start();
         }
@@ -2025,32 +2118,7 @@ public sealed class TrayApp : ITrayNotifier
         }
     }
 
-    private static void OpenContainingFolder(string filePath)
-    {
-        try
-        {
-            if (OperatingSystem.IsWindows())
-            {
-                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{filePath}\"") { UseShellExecute = true });
-            }
-            else if (OperatingSystem.IsMacOS())
-            {
-                Process.Start(new ProcessStartInfo("open", $"-R \"{filePath}\""));
-            }
-            else
-            {
-                string? dir = Path.GetDirectoryName(filePath);
-                if (dir is not null)
-                {
-                    Process.Start(new ProcessStartInfo("xdg-open", $"\"{dir}\""));
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            FileLog.Write($"RoeSnip: failed to open folder for {filePath}: {ex.Message}");
-        }
-    }
+    private static void OpenContainingFolder(string filePath) => FileReveal.Show(filePath);
 
     // ---------------- Tray icon (programmatic - no asset files needed) ----------------
 

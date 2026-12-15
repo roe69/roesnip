@@ -673,6 +673,15 @@ public partial class SettingsWindow : Avalonia.Controls.Window
 
     private void CommitCapturedKey(Key key, KeyModifiers keyModifiers)
     {
+        if (key == Key.Escape)
+        {
+            // Escape cancels, as for the overlay shortcuts: the binding stays what it was.
+            _capturing = KeyCaptureTarget.None;
+            HotkeyDisplay.Text = HotkeyDisplayFormat.DescribeHotkey(_pendingModifiers, _pendingVirtualKey);
+            _resumeGlobalHotkey();
+            return;
+        }
+
         uint? virtualKey = MapKeyToVirtualKey(key);
         if (virtualKey is null)
         {
