@@ -79,8 +79,20 @@ public static class MacSymbolicHotkeys
     }
 
     // One line, and <true/> rather than XLinq's <true />, the shape `defaults export` writes.
-    private static string Compact(XElement element) =>
-        element.ToString(SaveOptions.DisableFormatting).Replace(" />", "/>", StringComparison.Ordinal);
+    private static string Compact(XElement element)
+    {
+        var copy = new XElement(element);
+        // The export is indented; its whitespace text nodes survive the load.
+        foreach (var text in System.Linq.Enumerable.ToList(copy.DescendantNodes()))
+        {
+            if (text is XText t && string.IsNullOrWhiteSpace(t.Value))
+            {
+                t.Remove();
+            }
+        }
+
+        return copy.ToString(SaveOptions.DisableFormatting).Replace(" />", "/>", StringComparison.Ordinal);
+    }
 
     private static XDocument? Parse(string xml)
     {

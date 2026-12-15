@@ -199,7 +199,7 @@ public sealed class X11GlobalHotkey : IGlobalHotkey
                 }
                 if ((fds[1].Revents & 1) != 0)
                 {
-                    read(_wakePipe[0], drain, drain.Length);
+                    read(_wakePipe[0], drain, (nuint)drain.Length);
                 }
             }
         }

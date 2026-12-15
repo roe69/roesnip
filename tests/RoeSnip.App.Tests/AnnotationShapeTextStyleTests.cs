@@ -12,12 +12,13 @@ namespace RoeSnip.App.Tests;
 public class AnnotationShapeTextStyleTests
 {
     [Fact]
-    public void CommitText_DefaultsMatchSegoeUiRegular()
+    public void CommitText_DefaultsMatchTheOsFontRegular()
     {
         var layer = new AnnotationLayer();
         var shape = layer.CommitText(new Point(10, 10), "hello", Colors.White, 16.0)!;
 
-        Assert.Equal("Segoe UI", shape.TextFontFamily);
+        Assert.False(string.IsNullOrEmpty(shape.TextFontFamily));
+        if (OperatingSystem.IsWindows()) Assert.Equal("Segoe UI", shape.TextFontFamily);
         Assert.False(shape.TextBold);
         Assert.False(shape.TextItalic);
     }

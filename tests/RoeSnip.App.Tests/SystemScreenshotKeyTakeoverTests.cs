@@ -71,8 +71,8 @@ public class SystemScreenshotKeyTakeoverTests
     [Fact]
     public void Kde_KeysFormat_RoundTrips()
     {
-        Assert.Equal("16777225,33554441", KdeSpectacleTakeover.FormatKeys(new[] { QtPrint, QtShift | QtPrint }));
-        Assert.Equal(new[] { QtPrint, QtShift | QtPrint }, KdeSpectacleTakeover.ParseKeys("16777225, 33554441,"));
+        Assert.Equal("16777225,50331657", KdeSpectacleTakeover.FormatKeys(new[] { QtPrint, QtShift | QtPrint }));
+        Assert.Equal(new[] { QtPrint, QtShift | QtPrint }, KdeSpectacleTakeover.ParseKeys("16777225, 50331657,"));
         Assert.Empty(KdeSpectacleTakeover.ParseKeys(""));
     }
 
