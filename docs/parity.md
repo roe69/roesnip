@@ -2125,6 +2125,13 @@ because a correct implementation needs live hardware this repo cannot exercise.
   |---|---|---|---|---|
   | Monitor added/removed while running | had (DisplaySettingsChanged, 1 s debounce, forced WGC re-provision, flash + pool rebuild) | added (same event in `AppShell/DisplayChangeWatch.cs`, `WgcCapturer.Prewarm(forceReprovision)`) | added (Avalonia Screens.Changed = XRandR; a Wayland screencast lacking a stream for a monitor is reopened from the token by the next user capture instead of that capture missing it; before: the first capture failed that monitor and reopened for the one after) | added (Screens.Changed refreshes the monitor cache); scksnap had (closes its streams on didChangeScreenParameters, lists displays per request) |
   | Overlay gets the keyboard on a hotkey from a tray process | had (3-tier ForegroundActivator + session WH_KEYBOARD_LL hook with a typing forwarder) | added (tiers 1-2 and the session hook in `Platform.Windows/OverlayForeground.cs`, wired by `Program.RegisterPlatformHooks`, used by `Overlay/OverlayKeyboardFocus.cs`) | had (X11Activation, pager source) | had (Activate; the tray app is activated with the window) |
+  | Overlay windows built before the hotkey | had (OverlayWindowPool: built, shown off-screen and first-rendered per monitor) | added (`Overlay/OverlayWindowPool.cs`: constructed at idle, `OverlayWindow.Initialize` per session; not shown or rendered ahead) | added (same pool; the window is first mapped by the session, so FullScreen + UTILITY are still set before the first map) | added (same pool) |
+  The Avalonia pool only pre-pays construction (XAML load, controls, the platform window). WPF's
+  park-and-first-render stage is left out: Linux needs the type and FullScreen before the first
+  map and mutter may pull a parked window onto a monitor; on Windows it would need the WPF
+  off-screen move and DPI pin inside OverlayWindow. Log per session: `overlay windows ready in N
+  ms (pool H/N)`, refill: `overlay pool built N window(s) in N ms`; compare with
+  `first-overlay-visible` before deciding whether the shown/rendered stage is worth porting.
   Avalonia Windows ports WPF tiers 1 and 2 only: tier 3 injects an Alt press and stays out (no
   synthetic input). Its hook acts only while no overlay window is the foreground window, swallows
   the fixed overlay keys (`OverlayShortcuts.FixedActionFor`) and the Copy/Upload shortcuts, and

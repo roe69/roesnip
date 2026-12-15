@@ -527,6 +527,8 @@ public static class OverlayController
             DisposeFlashEscapeHook();
 
             var monitorBoundsForVdb = new List<RectPhysical>(monitors.Count);
+            var buildWatch = System.Diagnostics.Stopwatch.StartNew();
+            int poolHits = 0;
             foreach (var (frame, preview) in monitors)
             {
                 // OnColorPicked is threaded into EVERY session, not just pick-only ones: a plain
@@ -535,15 +537,30 @@ public static class OverlayController
                 // TriggerColorPick) - pickOnlyMode only changes whether EVERY click (vs. only a
                 // plain, non-drag one) triggers it. Mirrors the WPF app's own OverlayController,
                 // which threads OnColorPicked into every OverlaySession the same way.
-                var window = new OverlayWindow(
-                    frame, preview, settings, OnActivatedByMouse, OnSelectionStarted,
-                    OnSpanningCandidate, FinalizeNewSelectionDrag, OnCommand, ShareToSpecificProvider,
-                    OverlayController.OnColorPicked, pickOnlyMode);
+                OverlayWindow window;
+                if (OverlayWindowPool.TryTake() is { } pooled)
+                {
+                    poolHits++;
+                    window = pooled;
+                    window.Initialize(
+                        frame, preview, settings, OnActivatedByMouse, OnSelectionStarted,
+                        OnSpanningCandidate, FinalizeNewSelectionDrag, OnCommand, ShareToSpecificProvider,
+                        OverlayController.OnColorPicked, pickOnlyMode);
+                }
+                else
+                {
+                    window = new OverlayWindow(
+                        frame, preview, settings, OnActivatedByMouse, OnSelectionStarted,
+                        OnSpanningCandidate, FinalizeNewSelectionDrag, OnCommand, ShareToSpecificProvider,
+                        OverlayController.OnColorPicked, pickOnlyMode);
+                }
                 window.LoupeRadiusChanged += r => SyncLoupeRadius(window, r);
                 _windows.Add(window);
                 monitorBoundsForVdb.Add(frame.Monitor.BoundsPx);
             }
             _virtualDesktopBounds = SpanningSelectionMath.ComputeVirtualDesktopBounds(monitorBoundsForVdb);
+            FileLog.Write($"RoeSnip: overlay windows ready in {buildWatch.ElapsedMilliseconds} ms " +
+                $"(pool {poolHits}/{monitors.Count})");
         }
 
         private IDisposable? _pointerHook;

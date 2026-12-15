@@ -620,6 +620,8 @@ public sealed class TrayApp : ITrayNotifier
             // Re-enumerate for the NEXT trigger's flash placement off the hot path (monitors may
             // have changed while the overlay was up).
             RefreshMonitorCacheInBackground();
+            // The session took the pooled overlay windows: build the next set while idle.
+            Overlay.OverlayWindowPool.ScheduleRefill(Volatile.Read(ref s_cachedMonitors)?.Count ?? 1);
         }
     }
 
@@ -781,12 +783,8 @@ public sealed class TrayApp : ITrayNotifier
     /// and never fatal - a warmup failure just means the first real hotkey press is as slow as it
     /// always was, not a crash.
     ///
-    /// No parked overlay WINDOW pool yet (only the flash dimmer's own tiny parked windows) - see
-    /// docs/parity.md item 18's own note: the WPF reference's OverlayWindowPool (pre-built,
-    /// pre-rendered, single-use overlay windows) is explicitly optional follow-up work per that
-    /// item's own instructions ("if the pool destabilizes anything, land the flash dimmer alone
-    /// first"). Every real OverlayWindow in this port is still constructed on-demand inside
-    /// RunCaptureFlowAsync/OverlayController.RunAsync.</summary>
+    /// Then the overlay window pool (Overlay/OverlayWindowPool.cs: pre-constructed, never shown
+    /// before a session takes them) is filled at ApplicationIdle.</summary>
     private void StartWarmup()
     {
         // Cold-start CaptureGate race fix (ported from the WPF app's identical S5 comment): flag
@@ -1074,6 +1072,7 @@ public sealed class TrayApp : ITrayNotifier
             WarmupToneMapAndEncode();
             WarmupOverlayWindowType();
             WarmupCaptureSessions(monitors);
+            Overlay.OverlayWindowPool.ScheduleRefill(monitors.Count);
             stopwatch.Stop();
             FileLog.Write($"RoeSnip: warmup completed in {stopwatch.ElapsedMilliseconds} ms");
 
@@ -1154,6 +1153,7 @@ public sealed class TrayApp : ITrayNotifier
                     // Marshalled to the UI thread like WarmupFlashWindows - flash windows are
                     // Avalonia windows.
                     Dispatcher.UIThread.Post(() => Overlay.OverlayController.PrewarmFlash(monitors));
+                    Overlay.OverlayWindowPool.ScheduleRefill(monitors.Count);
                 }
             }
             catch (Exception ex)

@@ -54,15 +54,17 @@ public partial class OverlayWindow : Window
         ToolbarMove,
     }
 
-    private readonly CapturedFrame _frame;
-    private readonly SdrImage _preview;
+    // Session fields: set once by Initialize (not readonly: a pooled window gets them after
+    // construction, see OverlayWindowPool).
+    private CapturedFrame _frame;
+    private SdrImage _preview;
 
-    // Not readonly (unlike _frame/_preview above): in-overlay edits (palette, text style) are
-    // written back into this live copy and saved (TrySaveLiveSettings), so later sessions in this
-    // tray-app process pick them up without a restart.
+    // In-overlay edits (palette, text style) are written back into this live copy and saved
+    // (TrySaveLiveSettings), so later sessions in this tray-app process pick them up without a
+    // restart.
     private RoeSnipSettings _liveSettings;
-    private readonly Action<OverlayWindow> _onActivatedByMouse;
-    private readonly Action<OverlayWindow> _onSelectionStarted;
+    private Action<OverlayWindow> _onActivatedByMouse;
+    private Action<OverlayWindow> _onSelectionStarted;
     // Cross-monitor selection (item 09): the two callbacks every SPANNING drag uses instead of
     // calling SetSelection directly - see OverlayController.OverlaySession.OnSpanningCandidate/
     // FinalizeNewSelectionDrag for what they do. NewSelection always routed through these (even for
@@ -74,26 +76,26 @@ public partial class OverlayWindow : Window
     // can slide the rect back into the virtual desktop's bounds instead of clamping each edge
     // independently (which would shrink it) - see SpanningSelectionMath.SlideToBounds's own doc
     // comment.
-    private readonly Action<OverlayWindow, RectPhysical, bool> _onSpanningCandidate;
-    private readonly Action<OverlayWindow> _onFinalizeNewSelection;
-    private readonly Action<OverlayCommand> _onCommand;
+    private Action<OverlayWindow, RectPhysical, bool> _onSpanningCandidate;
+    private Action<OverlayWindow> _onFinalizeNewSelection;
+    private Action<OverlayCommand> _onCommand;
 
     /// <summary>Sharing/* subsystem (item 12): the dropdown's per-provider pick carries a payload
     /// OverlayCommand can't, so it goes through its own dedicated callback instead of _onCommand -
     /// same reason onColorPicked (below) bypasses the enum too. Mirrors the WPF app's own
     /// OverlayWindow._onShareToProvider.</summary>
-    private readonly Action<string> _onShareToProvider;
+    private Action<string> _onShareToProvider;
 
     /// <summary>Item 22 (standalone eyedropper): hands a click's sampled color up to
     /// OverlayController's ColorPickerWindow singleton - see TriggerColorPick. Mirrors the WPF
     /// app's own OverlayWindow._onColorPicked.</summary>
-    private readonly Action<PickedColorInfo> _onColorPicked;
+    private Action<PickedColorInfo> _onColorPicked;
 
     /// <summary>Item 22: true for the ad-hoc, toolbar/selection-free overlay OverlayController's
     /// ColorPickerWindow "Pick" button re-launches - every click immediately samples the color
     /// under the cursor and closes this session (see OnPreviewPointerPressed's pick-only branch
     /// and TriggerColorPick). Mirrors the WPF app's own OverlayWindow._pickOnlyMode.</summary>
-    private readonly bool _pickOnlyMode;
+    private bool _pickOnlyMode;
 
     private readonly Image _previewImage;
     private readonly Path _dimPath;
@@ -294,9 +296,8 @@ public partial class OverlayWindow : Window
         _selectionPx is not null || _annotations.HasAnnotations || _dragMode != DragMode.None
         || _annotations.SelectedShape is not null;
 
-    /// <summary>XAML-infrastructure-only constructor (satisfies the XAML compiler's public-ctor
-    /// expectation, AVLN3001) - RoeSnip's own code always uses the internal data-taking overload
-    /// below; a window created this way is inert and must not be shown.</summary>
+    /// <summary>XAML-infrastructure constructor (AVLN3001) and the pool's pre-built window
+    /// (OverlayWindowPool): inert until <see cref="Initialize"/>, and must not be shown before it.</summary>
     public OverlayWindow()
     {
         AvaloniaXamlLoader.Load(this);
@@ -338,6 +339,29 @@ public partial class OverlayWindow : Window
         bool pickOnlyMode = false)
         : this()
     {
+        Initialize(frame, preview, settings, onActivatedByMouse, onSelectionStarted, onSpanningCandidate,
+            onFinalizeNewSelection, onCommand, onShareToProvider, onColorPicked, pickOnlyMode);
+    }
+
+    /// <summary>Gives a pre-built window (OverlayWindowPool) its session, exactly as the data-taking
+    /// constructor does for a new one. Once per window, before TryPlaceOnScreen and Show.</summary>
+    internal void Initialize(
+        CapturedFrame frame,
+        SdrImage preview,
+        RoeSnipSettings settings,
+        Action<OverlayWindow> onActivatedByMouse,
+        Action<OverlayWindow> onSelectionStarted,
+        Action<OverlayWindow, RectPhysical, bool> onSpanningCandidate,
+        Action<OverlayWindow> onFinalizeNewSelection,
+        Action<OverlayCommand> onCommand,
+        Action<string> onShareToProvider,
+        Action<PickedColorInfo> onColorPicked,
+        bool pickOnlyMode = false)
+    {
+        if (_frame is not null)
+        {
+            throw new InvalidOperationException("An overlay window takes one session only.");
+        }
         _frame = frame;
         _preview = preview;
         _liveSettings = settings;
