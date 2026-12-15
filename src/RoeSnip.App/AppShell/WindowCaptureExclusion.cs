@@ -27,10 +27,9 @@ namespace RoeSnip.App.AppShell;
 /// <see cref="Restore"/> exist: they let that one caller flip the flag off/back-on for exactly
 /// the windows THIS process itself excluded, without guessing or forcing every window.
 ///
-/// Non-Windows: a documented no-op. X11/Wayland compositors expose no per-window
-/// capture-exclusion API, and Avalonia does not surface NSWindow.sharingType on macOS - recorded
-/// as an accepted limitation in docs/parity.md. Overlay (and later flash/recording-chrome/
-/// color-picker) windows may appear in re-captures on those platforms.</summary>
+/// Non-Windows: a no-op. macOS captures through ScreenCaptureKit, which leaves out every window of
+/// this app; X11/Wayland have no per-window exclusion, so <see cref="CaptureWindowHider"/> hides
+/// the windows that can be up during a capture instead.</summary>
 public static class WindowCaptureExclusion
 {
     private const uint WdaNone = 0x00000000;

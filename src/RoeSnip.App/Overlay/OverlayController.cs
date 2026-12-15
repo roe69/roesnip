@@ -372,7 +372,14 @@ public static class OverlayController
             // stall fix - see the doc there): pick mode shares the identical CaptureAll stretch and
             // previously froze the dispatcher the identical way when a post-resume capture stalled.
             var captureService = new CaptureService();
-            var captureTask = Task.Run(() => captureService.CaptureAll());
+            // Linux: the colour picker and toasts leave the screen first (see CaptureWindowHider).
+            var hidden = AppShell.CaptureWindowHider.HideVisible();
+            var captureTask = Task.Run(() =>
+            {
+                hidden?.WaitUntilOffScreen();
+                return captureService.CaptureAll();
+            });
+            if (hidden is not null) _ = captureTask.ContinueWith(_ => hidden.Reshow(), TaskScheduler.Default);
             if (await Task.WhenAny(captureTask, Task.Delay(AppComposition.CaptureDeadline)) != captureTask)
             {
                 FileLog.Write(

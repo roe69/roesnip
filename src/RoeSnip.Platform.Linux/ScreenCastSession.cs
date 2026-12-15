@@ -687,6 +687,12 @@ internal sealed class ScreenCastSession
             }
         }
 
+        /// <summary>True while the node is streaming (its newest frame follows the screen).</summary>
+        public bool IsAwake(uint nodeId)
+        {
+            lock (_activityGate) return _activity.IsActive(nodeId);
+        }
+
         /// <summary>Stops and starts every stream of an awake node again, so the compositor re-enables it and
         /// records a new first frame (toggling only the video stream leaves the node enabled: no new frame
         /// until the screen next changes). Returns the video stream's sequence from before.</summary>
