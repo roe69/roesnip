@@ -1249,8 +1249,8 @@ existing WPF test suite is the proof.
       styles, two windows' missing root styling) - not a retemplate. This is a real architectural
       difference between the two toolkits' theming models, not an inconsistency introduced by this
       pass. (3) Explicitly out of scope on both apps (tracked as follow-ups, not silently
-      dropped): Escape during hotkey capture still commits Escape as the new hotkey instead of
-      cancelling capture (fixed for WPF's own MessageBox-vs-banner gap in item 24 below); Avalonia
+      dropped): Escape during hotkey capture committed Escape as the new hotkey (fixed in both
+      apps in item 40: Escape cancels); Avalonia
       still has no window `Icon` set on any of the three windows (WPF sets one on all three) - a
       real taskbar/alt-tab parity gap, unrelated to color/contrast, not touched here.
 - [x] 24-settings-legibility-audit: Exhaustive follow-up legibility audit across every user-visible
@@ -1392,9 +1392,10 @@ These are not work items. They are behaviors whose honest resolution on the name
 because a correct implementation needs live hardware this repo cannot exercise.
 
 - Capture exclusion on Linux: X11/Wayland compositors expose no per-window capture-exclusion
-  API; overlay windows may appear in re-captures there (Windows gets WDA_EXCLUDEFROMCAPTURE via
-  item 02). macOS excludes the parent RoeSnip app in scksnap's SCContentFilter (item 29), from
-  the first capture after RoeSnip has a window ScreenCaptureKit lists.
+  API, so the windows that can be up during a capture (toasts, share result, colour picker) are
+  hidden first and shown again after (item 40, `AppShell/CaptureWindowHider.cs`); the recording
+  chrome stays off the selection instead. macOS excludes the parent RoeSnip app in scksnap's
+  SCContentFilter (item 29), from the first capture after RoeSnip has a window ScreenCaptureKit lists.
 - Global hotkey on Wayland: compositors forbid global key grabs, so the XGrabKey hotkey (item 41)
   stays X11-only.
   AppShell/LinuxGlobalShortcuts.cs: GNOME gets a gsettings custom keybinding `roesnip` running
@@ -1434,12 +1435,11 @@ because a correct implementation needs live hardware this repo cannot exercise.
   recording crops straight from the screencast stream's newest frame (item 28), macOS GIF
   recording crops the kept-open SCStream frame in the helper and macOS MP4 is recorded by the
   helper itself (item 29); X11 recording pays a full per-frame capture.
-- RegionOutline's click-through region-boundary marker (item 21) is Windows-only: it needs
-  WS_EX_TRANSPARENT-style OS-level click-through with no portable equivalent (X11/Wayland have
-  no comparable mechanism through Avalonia, and Wayland forbids a client positioning its own
-  window at all, same as FlashDimmer's own parking gap). Non-Windows recordings proceed with no
-  visual boundary and no drag-to-move/resize UI; RecordingChrome and the recording pipeline
-  itself (GIF-only, per the existing item 19/20 degrade) are unaffected.
+- Recording outline Shift/Ctrl move from inside the region (item 39) on GNOME Wayland: the
+  outline is an XWayland window, and XWayland learns the modifier state only while one of its own
+  windows has keyboard focus, so with a native Wayland app focused Shift/Ctrl reads as not held.
+  Equivalent there: a right-button drag on the frame's band moves the region in Setup (Linux
+  only). On an X11 session, or with an X11 app focused, Shift/Ctrl works as on Windows.
 - WM_SETTINGCHANGE broadcast, HKCU Run key: Windows-only registry/shell concepts, gated to
   Windows. The system screenshot key takeover itself exists on every OS (item 41).
 - Tray activation: Windows captures on a double-click in both apps (Avalonia's TrayIcon has only
@@ -1448,13 +1448,12 @@ because a correct implementation needs live hardware this repo cannot exercise.
   bar status item acts on one click, and StatusNotifierItem hosts send Activate per click.
 - ROESNIP_NO_FLASH is meaningful only where the flash architecture exists (Windows after
   item 18); it stays unimplemented elsewhere.
-- Resume-from-sleep capture-stack re-warm (post-sleep resilience pass, see Notes) is
-  Windows-only: Microsoft.Win32.SystemEvents.PowerModeChanged has no Linux/macOS analog
-  wired here. scksnap serve closes its snapshot streams on NSWorkspace wake / screen-parameter
-  notifications and reopens them on the next capture (item 29); the Wayland screencast (item 27)
-  and recovers by reopening with its token when a stream errors or the portal closes the
-  session, which the first post-wake capture triggers if the wake killed it. Same for the flash Esc
-  WH_KEYBOARD_LL hook and the flash watchdog's raw SetWindowPos: both live behind the flash
+- Resume-from-sleep re-warm differs per OS (post-sleep resilience pass, see Notes): Windows
+  re-provisions WGC; Linux hears logind PrepareForSleep(false) (item 40) and runs one background
+  capture only while the screencast is still open (GNOME closes it at lock, and the next capture
+  reopens it - never a reopen from the resume); scksnap serve closes its snapshot streams on
+  NSWorkspace wake / screen-parameter notifications and reopens them on the next capture (item 29).
+  The flash Esc WH_KEYBOARD_LL hook and the flash watchdog's raw SetWindowPos live behind the flash
   architecture, which is itself Windows-only.
 - Mixed-DPI portal slicing remains open for the Screenshot-portal
   fallback; the screencast path maps each stream to its monitor and nearest-samples a buffer
@@ -1704,10 +1703,9 @@ because a correct implementation needs live hardware this repo cannot exercise.
   command `lastcapture` (status|copy|save), live in both apps.
   Two DELIBERATE divergences in the Avalonia port, both forced by what a native menu can do:
   its items are pushed (LastCapture.Changed) rather than refreshed on a menu-opening hook, which a
-  NativeMenu does not have; and "Copy again" is only offered where a windowless copy can actually
-  work (ClipboardService.CanCopyImageWithoutWindow - Windows and macOS, whose clipboards the OS
-  owns, but NOT X11, where the selection is served by its owning window and a windowless copy would
-  evaporate). "Save last capture" needs no window and is offered everywhere. The new automation
+  NativeMenu does not have; and on X11/XWayland "Copy again" goes through a never-shown helper
+  window's clipboard (Avalonia's X11 clipboard is process-wide and serves the selection while the
+  resident lives; item 40). "Save last capture" needs no window and is offered everywhere. The new automation
   command `tray` (menu|closemenu), which drops the WinForms menu for a screenshot, is wire-shape
   only in the port for the same reason - the OS owns that menu.
   Verified on Windows through the automation pipe in BOTH apps: capture -> copy -> clipboard
@@ -1910,11 +1908,22 @@ because a correct implementation needs live hardware this repo cannot exercise.
   session-scoped WH_MOUSE_LL hook (WPF `Overlay/PointerScaleHook.cs`; Avalonia
   `RoeSnip.Platform.Windows/PointerSensitivityBackend.cs` behind Core `IPointerSensitivityBackend`)
   scales non-injected moves with a sub-pixel remainder, SetCursorPos to the result (clamped to the
-  virtual screen) and swallows the original. Linux/macOS: no backend registered, pointer unscaled
-  (macOS could use CGWarpMouseCursorPosition later). Avalonia gates the scaling with WPF's
-  `IsMagnifierActive` rule although its loupe itself is still always visible (see 24). Automation:
-  `state` reports `loupeRadius` + `pointerScale`, new `zoom {radius}` command shares the wheel's
-  `ApplyLoupeRadius` path in both apps.
+  virtual screen) and swallows the original. Linux (`Platform.Linux/LinuxPointerSpeed.cs`): mutter
+  ignores XWarpPointer from XWayland, so the desktop's own pointer speed is changed for the session
+  (same curve, mapped through libinput's speed math in Core `PointerSpeedSetting.cs`): an X11 session
+  scales each pointer's XInput2 "Coordinate Transformation Matrix" (exact); GNOME on Wayland the
+  mouse/touchpad gsettings (a mouse on the adaptive profile goes flat while scaling, since adaptive keeps
+  slow moves 1:1 at any speed; exact on flat); KDE on Wayland KWin's per-device D-Bus settings (not run
+  on KDE yet); any other Wayland desktop logs `pointer scaling unavailable (...)` once and runs
+  unscaled. Originals go to `<config>/pointer-speed-restore.json` before each write and come back when
+  the factor returns to 1, at session end, at exit/SIGTERM/SIGINT/SIGHUP/unhandled exception and,
+  after a kill, at the next resident start (only while the setting still holds one of our values).
+  macOS (`Platform.MacOS/MacPointerScale.cs`, not run on a Mac yet): cursor detached from the mouse,
+  listen-only event tap deltas scaled with the remainder, CGWarpMouseCursorPosition; nothing persists.
+  Avalonia gates the scaling with WPF's `IsMagnifierActive` rule although its loupe itself is still
+  always visible (see 24). Automation: `state` reports `loupeRadius` + `pointerScale` +
+  `pointerScaleApplied`, new `zoom {radius}` command shares the wheel's `ApplyLoupeRadius` path in both
+  apps.
 - [ ] 27-wayland-instant-capture (code landed, live check on GNOME Wayland outstanding): a kept-open
   xdg-desktop-portal ScreenCast session (MONITOR, multiple, cursor hidden, persist_mode=2; restore
   token in `<config>/screencast-snapshot.token`) opened silently by the first capture (tray warmup)
@@ -2047,6 +2056,49 @@ because a correct implementation needs live hardware this repo cannot exercise.
   on once (WPF settings flag `RunAtStartupDefaulted`; WPF keeps its own settings record, so not
   the Core `LinuxRunAtStartupDefaulted` key); with the elevated startup task installed it only sets
   the flag. Log `start at login turned on (default)`.
+- [ ] 39-recording-frame-matches-snip (code landed, not built or run on any OS): the recording
+  outline (setup, recording, review) shows the snip overlay's selection frame - same colours,
+  1 DIP dark under-line with 3/3 DIP light dashes, 2 DIP corner brackets with a dark outer edge,
+  13 DIP arms - instead of a grey dotted line. One geometry for both apps and modes, Core
+  `Overlay/SelectionFrame.cs` (whole physical pixels at every scale), drawn by each app's
+  `Overlay/SelectionFrameRenderer.cs`. The frame lies outside the selected pixels in both modes
+  (snip mode draws an edge flush with the monitor edge inside instead); the outline band grows
+  past 8 px when the frame needs it (scale above 2.5). Recording outline per OS:
+  | Capability | WPF | Avalonia Windows | Linux | macOS |
+  |---|---|---|---|---|
+  | Snip-mode frame look | added | added | added | added |
+  | Band resize (Setup) / band move (take) | had | had | had | had |
+  | Shift/Ctrl move from inside, inner tint only while held | had | added (tint was always on in Setup) | added (input shape follows the key; Wayland limit in Accepted) | added (CGEventSourceFlagsState) |
+  | Click-through inner | had | had | had | had |
+  | Display change mid-take stops the take | had (stop and save) | added (stop into review) | added | added |
+  | Region dragged onto another monitor, spanning recording | had | missing | missing | missing |
+  Spanning / cross-monitor recording is not an OS limit: it needs the capture/encode pipeline
+  (WPF `SpanningCanvasCompositor`, recorder handoff) ported, a separate item.
+- [ ] 40-parity-gaps-2026-12-15 (code landed, not built or run on any OS): eleven gaps from a
+  cross-OS audit. "had" = already behaved that way before this item.
+  | Gap | WPF | Avalonia Windows | Linux | macOS |
+  |---|---|---|---|---|
+  | Tray "Copy again" | had | had | added (helper window's clipboard) | had |
+  | Own windows kept out of captures (toasts, share result, colour picker) | share result added (WDA) | toast + share result added (WDA) | added (hidden, then wait for a frame without them) | had (SCK excludes the app) |
+  | "Show in folder" selects the file | had | had | added (FileManager1.ShowItems, else opens the folder) | had |
+  | Folder openers use UrlLauncher's clean environment | n/a | n/a | fixed | n/a |
+  | Settings reachable without a tray | n/a (tray) | n/a (tray) | added (desktop action "Settings") | n/a (menu bar tray) |
+  | Re-warm after resume from sleep | had | had | added (logind) | had (scksnap reopens on wake) |
+  | `capture` / `settings` verbs, `--signal-capture` | verbs added | `--signal-capture` added | `--signal-capture` added | `--signal-capture` added |
+  | Annotation text font default | had (Segoe UI) | had | added (installed desktop font) | added |
+  | Escape cancels hotkey capture | fixed | fixed | fixed | fixed |
+  | Tray-only (no Dock icon) | n/a | n/a | n/a | added (ShowInDock false + LSUIElement) |
+  | Automation `toast` / `bench` | added (balloons; bench over CompositionTarget.Rendering) | had | had | had |
+  Linux hide-before-capture: `CaptureWindowHider` hides the tracked windows on the UI thread, then
+  off it `Platform.Linux/OwnWindowCaptureSync` waits for the X server to report them unmapped
+  (XGetWindowAttributes round trip), then on Wayland for every RUNNING screencast node under them to
+  present a frame stamped at least one 60 Hz frame after that (idle nodes are woken by the capture
+  itself); on X11 it waits two frames of the fastest monitor. Nothing tracked is up: no wait. Log
+  `hid N own window(s) for the capture in N ms (...)`. The desktop entry is rewritten on the next
+  start of the installed copy (`LinuxDesktopIntegration.EnsureMenuEntry`). The WPF `settings` verb
+  sends pipe byte 3; a resident older than this reads it as a capture. The annotation font is
+  resolved against installed fonts when the overlay opens; a saved font that is installed is kept,
+  settings are never rewritten.
 - [ ] 41-hotkey-and-screenshot-key-parity (code landed, not built or run on any OS): the capture
   hotkey, the system screenshot key and the tray click behave alike everywhere.
   | Gap | WPF | Avalonia Windows | Linux | macOS |
