@@ -17,7 +17,7 @@ namespace RoeSnip.App;
 /// <summary>The tray-app shell (docs/architecture.md): a WinForms <see cref="NotifyIcon"/>
 /// with a context menu, the global hotkey, single-instance enforcement (named mutex + a named-pipe
 /// signal so a second launch triggers the first instance's capture flow and exits 0), and the
-/// <see cref="ITrayNotifier"/> balloons for the cross-cutting "saved"/"error" notifications that
+/// <see cref="ITrayNotifier"/> toasts (<see cref="ToastWindow"/>) for the cross-cutting "saved"/"error" notifications that
 /// <see cref="AppComposition.RunCaptureFlowAsync"/> surfaces back through this class.</summary>
 public sealed class TrayApp : ITrayNotifier
 {
@@ -35,7 +35,6 @@ public sealed class TrayApp : ITrayNotifier
     private System.Windows.Forms.Control? _uiThreadMarshal;
     private CancellationTokenSource? _pipeListenerCts;
     private RoeSnipSettings _settings = RoeSnipSettings.Default;
-    private EventHandler? _activeBalloonClickHandler;
     private SettingsWindow? _settingsWindow;
     private AutomationServer? _automationServer;
     // The two kept-capture menu items, held so the menu's Opening handler can re-label them and
@@ -247,7 +246,7 @@ public sealed class TrayApp : ITrayNotifier
             AutomationServer.ShowToastHook = (text, mode) =>
             {
                 if (mode == "whatsnew") ShowWhatsNewBalloon(text);
-                else if (mode == "click") ClickOpenBalloon();
+                else if (mode == "click") ToastWindow.ClickOpenToast();
                 else ShowInfoBalloon(text);
             };
             _automationServer.Start();
@@ -796,101 +795,53 @@ public sealed class TrayApp : ITrayNotifier
         }
     }
 
-    /// <summary>A plain informational balloon (no click action). Sets the icon explicitly because
-    /// <see cref="ShowError"/> leaves it on Error for whatever balloon comes next.</summary>
-    /// <summary>The post-update balloon; a click opens the release page for <paramref name="version"/>.</summary>
-    private void ShowWhatsNewBalloon(string version)
-    {
-        if (_notifyIcon is null) return;
-
-        DetachActiveBalloonHandler();
-        _activeBalloonClickHandler = (_, _) =>
-        {
-            DetachActiveBalloonHandler();
-            FileLog.Write("RoeSnip: update balloon clicked");
-            RoeSnip.Core.Sharing.UrlLauncher.Open(UpdateManager.ReleasePageUrl(version), "update balloon click");
-        };
-        _notifyIcon.BalloonTipClicked += _activeBalloonClickHandler;
-        _notifyIcon.BalloonTipTitle = "RoeSnip";
-        _notifyIcon.BalloonTipText = $"RoeSnip updated to {version} - click for what's new";
-        _notifyIcon.BalloonTipIcon = ToolTipIcon.Info;
-        _notifyIcon.ShowBalloonTip(RoeSnip.Core.Notifications.ToastDuration.Cap(8000));
-    }
-
-    /// <summary>Automation `toast` mode "click": runs the open balloon's click action, as a real click would.</summary>
-    private void ClickOpenBalloon()
-    {
-        if (_activeBalloonClickHandler is { } click)
-        {
-            click(_notifyIcon, EventArgs.Empty);
-        }
-        else
-        {
-            FileLog.Write("RoeSnip: toast click (automation): no balloon with a click action is open");
-        }
-    }
-
-    private void ShowInfoBalloon(string message)
+    /// <summary>Every tray notification is a <see cref="ToastWindow"/> at the cursor (the other app's
+    /// toast), shown on the tray thread; no tray icon (a headless run) means no toast.</summary>
+    private void Toast(string message, bool isError, int durationMs, Action? onClick)
     {
         if (_notifyIcon is null)
         {
             return;
         }
-
-        DetachActiveBalloonHandler();
-        _notifyIcon.BalloonTipTitle = "RoeSnip";
-        _notifyIcon.BalloonTipText = message;
-        _notifyIcon.BalloonTipIcon = ToolTipIcon.Info;
-        _notifyIcon.ShowBalloonTip(RoeSnip.Core.Notifications.ToastDuration.Cap(3000));
+        if (_uiThreadMarshal is { InvokeRequired: true } marshal)
+        {
+            marshal.BeginInvoke(new Action(() => ToastWindow.ShowToast(message, isError, durationMs, onClick)));
+        }
+        else
+        {
+            ToastWindow.ShowToast(message, isError, durationMs, onClick);
+        }
     }
+
+    /// <summary>The post-update toast; a click opens the release page for <paramref name="version"/>.</summary>
+    private void ShowWhatsNewBalloon(string version) =>
+        Toast($"RoeSnip updated to {version} - click for what's new", isError: false, durationMs: 8000,
+            onClick: () => RoeSnip.Core.Sharing.UrlLauncher.Open(UpdateManager.ReleasePageUrl(version), "toast click"));
+
+    /// <summary>A plain informational toast (no click action).</summary>
+    private void ShowInfoBalloon(string message) =>
+        Toast(message, isError: false, durationMs: 3000, onClick: null);
 
     /// <inheritdoc/>
-    public void ShowSavedBalloon(string filePath)
-    {
-        if (_notifyIcon is null) return;
-
-        DetachActiveBalloonHandler();
-        _activeBalloonClickHandler = (_, _) =>
-        {
-            DetachActiveBalloonHandler();
-            try
+    public void ShowSavedBalloon(string filePath) =>
+        Toast($"Saved {Path.GetFileName(filePath)}. Click to open the folder.", isError: false, durationMs: 4000,
+            onClick: () =>
             {
-                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{filePath}\"") { UseShellExecute = true });
-            }
-            catch (Exception ex)
-            {
-                FileLog.Write($"RoeSnip: failed to open folder for {filePath}: {ex.Message}");
-            }
-        };
-        _notifyIcon.BalloonTipClicked += _activeBalloonClickHandler;
-        _notifyIcon.BalloonTipTitle = "RoeSnip";
-        _notifyIcon.BalloonTipText = $"Saved {Path.GetFileName(filePath)}. Click to open the folder.";
-        _notifyIcon.ShowBalloonTip(RoeSnip.Core.Notifications.ToastDuration.Cap(4000));
-    }
+                try
+                {
+                    Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{filePath}\"") { UseShellExecute = true });
+                }
+                catch (Exception ex)
+                {
+                    FileLog.Write($"RoeSnip: failed to open folder for {filePath}: {ex.Message}");
+                }
+            });
 
     /// <inheritdoc/>
     public void ShowError(string message)
     {
-        if (_notifyIcon is null)
-        {
-            FileLog.Write($"RoeSnip: {message}");
-            return;
-        }
-
-        DetachActiveBalloonHandler();
-        _notifyIcon.BalloonTipTitle = "RoeSnip";
-        _notifyIcon.BalloonTipText = message;
-        _notifyIcon.BalloonTipIcon = ToolTipIcon.Error;
-        _notifyIcon.ShowBalloonTip(RoeSnip.Core.Notifications.ToastDuration.Cap(6000));
-    }
-
-    private void DetachActiveBalloonHandler()
-    {
-        if (_activeBalloonClickHandler is not null && _notifyIcon is not null)
-        {
-            _notifyIcon.BalloonTipClicked -= _activeBalloonClickHandler;
-        }
-        _activeBalloonClickHandler = null;
+        FileLog.Write($"RoeSnip: {message}");
+        Toast(message, isError: true, durationMs: 6000, onClick: null);
     }
 
     // ---------------- Self-update (CHANGE 2) ----------------
@@ -1123,24 +1074,10 @@ public sealed class TrayApp : ITrayNotifier
     /// is only reached as that apply's failure fallback, so the user still has a way to update by
     /// hand if the automatic download/swap failed. Latched once per release version (see
     /// <see cref="_updateBalloonShownForVersion"/>) so an hourly retry against a persistently
-    /// failing download doesn't spam a fresh balloon every tick. Uses the same
-    /// DetachActiveBalloonHandler/_activeBalloonClickHandler pattern as ShowSavedBalloon.</summary>
-    private void ShowUpdateAvailableBalloon(UpdateManager.UpdateInfo info)
-    {
-        if (_notifyIcon is null) return;
-
-        DetachActiveBalloonHandler();
-        _activeBalloonClickHandler = (_, _) =>
-        {
-            DetachActiveBalloonHandler();
-            _ = ApplyUpdateFromBalloonAsync(info);
-        };
-        _notifyIcon.BalloonTipClicked += _activeBalloonClickHandler;
-        _notifyIcon.BalloonTipTitle = "RoeSnip";
-        _notifyIcon.BalloonTipText = $"RoeSnip {info.Version} is available. Click to update.";
-        _notifyIcon.BalloonTipIcon = ToolTipIcon.Info;
-        _notifyIcon.ShowBalloonTip(RoeSnip.Core.Notifications.ToastDuration.Cap(8000));
-    }
+    /// failing download doesn't spam a fresh balloon every tick.</summary>
+    private void ShowUpdateAvailableBalloon(UpdateManager.UpdateInfo info) =>
+        Toast($"RoeSnip {info.Version} is available. Click to update.", isError: false, durationMs: 8000,
+            onClick: () => _ = ApplyUpdateFromBalloonAsync(info));
 
     /// <summary>Runs off the UI thread (download + file swap); on success the new build takes over
     /// via the same replace-on-run signal every other launch relies on, so this instance simply
@@ -1228,18 +1165,11 @@ public sealed class TrayApp : ITrayNotifier
         return null;
     }
 
+    /// <summary>A warning toast (error border, as the other app shows its hotkey warnings).</summary>
     private void ShowWarning(string message)
     {
-        if (_notifyIcon is null)
-        {
-            FileLog.Write($"RoeSnip: {message}");
-            return;
-        }
-        DetachActiveBalloonHandler();
-        _notifyIcon.BalloonTipTitle = "RoeSnip";
-        _notifyIcon.BalloonTipText = message;
-        _notifyIcon.BalloonTipIcon = ToolTipIcon.Warning;
-        _notifyIcon.ShowBalloonTip(RoeSnip.Core.Notifications.ToastDuration.Cap(8000));
+        FileLog.Write($"RoeSnip: {message}");
+        Toast(message, isError: true, durationMs: 8000, onClick: null);
     }
 
     // ---------------- Cold-start warmup (item 6b, UX round 3; extended for r5-latency) ----------------

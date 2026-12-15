@@ -150,8 +150,9 @@ measures drawing cost without synthetic input. The first overlay after the app s
 #### `toast`
 
 `{"cmd":"toast","text":"..."}` shows an info toast through `TrayApp.ShowToast`, so its placement can
-be checked with a `screenshot` and the log line `toast placed at X,Y (source)`. In the WPF app the
-toasts are the shell's tray balloons (same modes; "click" runs the open balloon's click action).
+be checked with a `screenshot` (with `"includeExcluded":true` on Windows, where toasts are excluded
+from captures) and the log line `toast placed at X,Y (source)`. Both apps show the same toast window
+(the WPF app's `App/ToastWindow.cs`), with the same modes and log lines.
 `{"cmd":"toast","mode":"whatsnew","text":"2.7.8"}` raises the post-update "what's new" toast for that
 version; `{"cmd":"toast","mode":"click"}` runs the open toast's click handler (the same one a real
 press runs), which logs `toast clicked`, closes it and opens the release page (`open url (toast click)`).
