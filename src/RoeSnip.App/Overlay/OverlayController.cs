@@ -547,6 +547,7 @@ public static class OverlayController
         }
 
         private IDisposable? _pointerHook;
+        private IDisposable? _sessionKeyHook; // Windows: overlay keys while another app keeps the foreground
 
         /// <summary>Pointer speed factor right now (hook callback: UI thread, no allocation). A window
         /// owning a NewSelection drag wins (the drag may be crossing onto another monitor); otherwise
@@ -684,6 +685,9 @@ public static class OverlayController
                 // flash window. See FlashDimmer.InvalidateForegroundClaim's own doc comment.
                 FlashDimmer.InvalidateForegroundClaim();
                 _activeWindow.ActivateForKeyboard();
+                OverlayKeyboardFocus.Claim(_activeWindow, "session-start");
+                _sessionKeyHook = OverlayKeyboardFocus.InstallSessionKeys(
+                    _windows, () => _activeWindow, _settings, () => _finished);
             }
             catch
             {
@@ -1652,6 +1656,9 @@ public static class OverlayController
             try { _pointerHook?.Dispose(); }
             catch (Exception ex) { FileLog.Write($"RoeSnip: pointer-scale hook removal failed: {ex.Message}"); }
             _pointerHook = null;
+            try { _sessionKeyHook?.Dispose(); }
+            catch (Exception ex) { FileLog.Write($"RoeSnip: session keyboard hook removal failed: {ex.Message}"); }
+            _sessionKeyHook = null;
 
             foreach (var window in _windows)
             {

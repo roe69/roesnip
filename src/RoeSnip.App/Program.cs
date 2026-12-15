@@ -203,6 +203,13 @@ public static class AppComposition
     public static Func<int>? RunEnableElevatedStartupCli { get; set; }
     public static Func<int>? RunDisableElevatedStartupCli { get; set; }
 
+    // Windows overlay keyboard focus (Platform.Windows OverlayForeground, wired by
+    // Program.RegisterPlatformHooks): the tiered foreground claim, the foreground test and the
+    // session key hook (vk, MOD_* flags -> swallow). Null on Linux/macOS.
+    internal static Func<IntPtr, string, bool>? ClaimForeground { get; set; }
+    internal static Func<IntPtr, bool>? IsForeground { get; set; }
+    internal static Func<Func<uint, uint, bool>, IDisposable?>? InstallSessionKeyHook { get; set; }
+
     // Set by AppShell/TrayApp.cs (WP-X2) via [ModuleInitializer].
     public static Func<string[], int>? RunTrayApp { get; set; }
 
@@ -1015,6 +1022,10 @@ public static class Program
         AppComposition.WriteHdrExport = RoeSnip.Platform.Windows.JxrWriter.Write;
         // Cross-monitor selection (item 09) HDR save - see WriteHdrExportSpanning's own doc comment.
         AppComposition.WriteHdrExportSpanning = RoeSnip.Platform.Windows.JxrWriter.WriteSpanning;
+        // Overlay keyboard focus (WPF ForegroundActivator + SessionKeyboardHook).
+        AppComposition.ClaimForeground = RoeSnip.Platform.Windows.OverlayForeground.Claim;
+        AppComposition.IsForeground = RoeSnip.Platform.Windows.OverlayForeground.IsForeground;
+        AppComposition.InstallSessionKeyHook = RoeSnip.Platform.Windows.OverlayForeground.InstallSessionKeyHook;
 #else
         // Linux and macOS write the same 128bppRGBAFloat scRGB .jxr through the bundled JxrEncApp;
         // without it (a dev build) the Save HDR button and the auto copy stay off.

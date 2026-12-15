@@ -2124,6 +2124,13 @@ because a correct implementation needs live hardware this repo cannot exercise.
   | Gap | WPF | Avalonia Windows | Linux | macOS |
   |---|---|---|---|---|
   | Monitor added/removed while running | had (DisplaySettingsChanged, 1 s debounce, forced WGC re-provision, flash + pool rebuild) | added (same event in `AppShell/DisplayChangeWatch.cs`, `WgcCapturer.Prewarm(forceReprovision)`) | added (Avalonia Screens.Changed = XRandR; a Wayland screencast lacking a stream for a monitor is reopened from the token by the next user capture instead of that capture missing it; before: the first capture failed that monitor and reopened for the one after) | added (Screens.Changed refreshes the monitor cache); scksnap had (closes its streams on didChangeScreenParameters, lists displays per request) |
+  | Overlay gets the keyboard on a hotkey from a tray process | had (3-tier ForegroundActivator + session WH_KEYBOARD_LL hook with a typing forwarder) | added (tiers 1-2 and the session hook in `Platform.Windows/OverlayForeground.cs`, wired by `Program.RegisterPlatformHooks`, used by `Overlay/OverlayKeyboardFocus.cs`) | had (X11Activation, pager source) | had (Activate; the tray app is activated with the window) |
+  Avalonia Windows ports WPF tiers 1 and 2 only: tier 3 injects an Alt press and stays out (no
+  synthetic input). Its hook acts only while no overlay window is the foreground window, swallows
+  the fixed overlay keys (`OverlayShortcuts.FixedActionFor`) and the Copy/Upload shortcuts, and
+  posts them to the active window's key handling; typing into a text annotation without focus
+  is not forwarded (WPF's TextEditKeyForwarder is not ported). Logs `session-start activation via
+  ...` / `activation lost`, `overlay key X delivered by the session hook`.
   `DisplayChangeWatch` logs `monitors changed (...)`; Linux adds `screencast snapshot: monitors
   changed, ...`. The Wayland reopen never runs from the event or a background capture: a restore
   that no longer matches can show the share dialog, which may only follow a user's capture.
