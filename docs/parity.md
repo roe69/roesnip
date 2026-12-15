@@ -2134,3 +2134,22 @@ because a correct implementation needs live hardware this repo cannot exercise.
   `DisplayChangeWatch` logs `monitors changed (...)`; Linux adds `screencast snapshot: monitors
   changed, ...`. The Wayland reopen never runs from the event or a background capture: a restore
   that no longer matches can show the share dialog, which may only follow a user's capture.
+- [ ] 43-overlay-keys-picker-toasts (code landed, not built or run on any OS): four gaps from a
+  read-only audit. "had" = already behaved that way before this item.
+  | Gap | WPF | Avalonia Windows | Linux | macOS |
+  |---|---|---|---|---|
+  | Ctrl+A selects the whole monitor | had; now also drops a spanning selection's shared rect | added | added | added (Cmd+A) |
+  | Arrow keys move the selection 1 px (Shift 10 px), Ctrl resizes the right/bottom edge | had; a spanning selection now moves as one rect | added | added | added (Cmd+arrow resizes) |
+  | Shift/Ctrl press or release refreshes the grab cursor without a pointer move | had | added | added | added |
+  | Palette "Replace..." full colour picker | had (Windows colour dialog) | added (in-repo square, hue strip, hex box, swatches) | added | added |
+  | Notifications are a themed toast at the cursor (no focus, out of captures, click action, 10 s cap, follows the pointer) | added (`App/ToastWindow.cs`, replaces shell balloons) | had | had | had |
+  | Automation `key` / `palette` | added | added | added | added |
+  Keys follow WPF's rules: an open text editor keeps every key but Esc/Enter, the toolbar's size
+  box keeps every key (Avalonia now also lets its Enter commit the size instead of confirming the
+  snip), a selected annotation only claims Delete/Back/Esc, arrows do nothing mid-drag. Ctrl+A and
+  a spanning nudge go through the session's distribute step (as `select` does); a single-monitor
+  nudge is clamped to its monitor. Math in Core `Overlay/SelectionNudge.cs`, HSV in
+  `Color/ColorFormatting.HsvToRgb`. The WPF session keyboard hook does not claim Ctrl+A or the
+  arrows (unchanged), so they need the overlay to hold focus there. Avalonia's ColorView is a
+  separate NuGet package, hence the in-repo picker. WPF warnings use the error border, as the
+  other app's do.
