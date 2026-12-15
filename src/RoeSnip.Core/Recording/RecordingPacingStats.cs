@@ -3,10 +3,12 @@ using System.Globalization;
 
 namespace RoeSnip.Core.Recording;
 
-/// <summary>Per-take pacing numbers for the stop log line: frames emitted, duplicates dropped and
-/// the interval between emitted frames' media timestamps (100 ns). Intervals over 1.5x the target
-/// are counted; a static screen makes long intervals too, so read them with the take's content in
-/// mind. Encoder thread only, allocation-free until <see cref="Summary"/>.</summary>
+/// <summary>Per-take pacing numbers for the stop log line: frames emitted, duplicates dropped, the
+/// interval between emitted frames' media timestamps (100 ns) with its spread, and the source
+/// cadence the capture side reported (<see cref="SourcePacing"/>: frames seen, interval, lock N,
+/// gaps over 1.5 source intervals). Intervals over 1.5x the target are counted; a static screen
+/// makes long intervals too, so read them with the take's content in mind. Encoder thread only,
+/// allocation-free until <see cref="Summary"/>.</summary>
 public struct RecordingPacingStats
 {
     private readonly int _targetFps;
@@ -17,6 +19,8 @@ public struct RecordingPacingStats
     private long _min;
     private long _max;
     private long _sum;
+    private double _sumSqMs;
+    private SourcePacing _source;
 
     public RecordingPacingStats(int targetFps)
     {
@@ -28,6 +32,8 @@ public struct RecordingPacingStats
         _min = long.MaxValue;
         _max = 0;
         _sum = 0;
+        _sumSqMs = 0;
+        _source = default;
     }
 
     public readonly int Emitted => _emitted;
@@ -36,6 +42,12 @@ public struct RecordingPacingStats
 
     /// <summary>A frame dropped because it matched the previous one.</summary>
     public void Duplicate() => _duplicates++;
+
+    /// <summary>The source's cadence numbers as of the newest frame (cumulative; the last wins).</summary>
+    public void Source(SourcePacing source)
+    {
+        if (source.FramesSeen > 0) _source = source;
+    }
 
     /// <summary>A frame handed to the file at <paramref name="timestamp100ns"/> (non-decreasing).</summary>
     public void Emit(long timestamp100ns)
@@ -46,6 +58,8 @@ public struct RecordingPacingStats
             _min = Math.Min(_min, gap);
             _max = Math.Max(_max, gap);
             _sum += gap;
+            double ms = gap / 10_000.0;
+            _sumSqMs += ms * ms;
             if (gap * 2 > 3 * (10_000_000L / _targetFps)) _slow++;
         }
         _last = timestamp100ns;
@@ -55,10 +69,32 @@ public struct RecordingPacingStats
     public readonly string Summary()
     {
         var inv = CultureInfo.InvariantCulture;
-        string intervals = _emitted > 1
-            ? string.Format(inv, "interval min/avg/max {0:0.0}/{1:0.0}/{2:0.0} ms, {3} over {4:0.0} ms",
-                _min / 10_000.0, _sum / 10_000.0 / (_emitted - 1), _max / 10_000.0, _slow, 1.5 * 1000.0 / _targetFps)
-            : "no intervals";
-        return $"recording pacing: {_emitted} frame(s) emitted, {_duplicates} duplicate(s) dropped, {intervals} (target {_targetFps} fps)";
+        string intervals;
+        if (_emitted > 1)
+        {
+            int n = _emitted - 1;
+            double avg = _sum / 10_000.0 / n;
+            double sd = Math.Sqrt(Math.Max(0, _sumSqMs / n - avg * avg));
+            intervals = string.Format(inv, "interval min/avg/max {0:0.0}/{1:0.0}/{2:0.0} ms, sd {3:0.0} ms, {4} over {5:0.0} ms",
+                _min / 10_000.0, avg, _max / 10_000.0, sd, _slow, 1.5 * 1000.0 / _targetFps);
+        }
+        else
+        {
+            intervals = "no intervals";
+        }
+        string source;
+        if (_source.FramesSeen <= 0)
+        {
+            source = "source not reported";
+        }
+        else
+        {
+            string lockText = _source.LockN > 0 && _source.IntervalMs > 0
+                ? string.Format(inv, "lock every {0} ({1:0.0} fps)", _source.LockN, 1000.0 / (_source.IntervalMs * _source.LockN))
+                : "unlocked";
+            source = string.Format(inv, "source {0} frame(s), interval {1:0.00} ms, {2}, {3} gap(s)",
+                _source.FramesSeen, _source.IntervalMs, lockText, _source.Gaps);
+        }
+        return $"recording pacing: {_emitted} frame(s) emitted, {_duplicates} duplicate(s) dropped, {intervals} (target {_targetFps} fps); {source}";
     }
 }

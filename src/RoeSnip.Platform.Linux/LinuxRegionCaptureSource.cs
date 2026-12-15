@@ -108,7 +108,9 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
         // Selected and stamped on mutter's presentation clock (Header meta pts), not the poll time.
         var schedule = new PresentedFrameSchedule(_targetFps, Stopwatch.Frequency);
         int pollMs = Math.Clamp(250 / Math.Max(1, _targetFps), 2, 50);
-        long lastSequence = -1;
+        var poll = TimeSpan.FromMilliseconds(pollMs);
+        long lastSequence = -1; // last frame copied
+        long seenSequence = -1; // last frame fed to the cadence estimate
         long lastPacked = long.MinValue;
         PipeWireCursorReader.State? lastCursor = null;
         try
@@ -127,19 +129,24 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
                     Thread.Sleep(pollMs);
                     continue;
                 }
-                bool newVideo = stream.Sequence != lastSequence;
+                long now = Stopwatch.GetTimestamp();
+                long seq = stream.Sequence;
+                long videoPts = SpaFrameClock.ToTicks(stream.PresentedNs);
+                if (seq != seenSequence)
+                {
+                    schedule.Observe(videoPts, now, seenSequence < 0 ? 1 : (int)Math.Min(seq - seenSequence, 1000));
+                    seenSequence = seq;
+                }
+                bool newVideo = seq != lastSequence;
                 bool moved = packed != lastPacked;
                 bool newCursor = !ReferenceEquals(cursor, lastCursor);
-                if (!newVideo && !moved && !newCursor)
+                // A move or cursor-only change has no compositor pts: 0 stamps it now.
+                long presented = newVideo && !moved ? videoPts : 0;
+                if ((!newVideo && !moved && !newCursor) || !schedule.IsDue(presented, now))
                 {
-                    Thread.Sleep(pollMs);
-                    continue;
-                }
-                long now = Stopwatch.GetTimestamp();
-                long presented = Presented(newVideo ? SpaFrameClock.ToTicks(stream.PresentedNs) : 0, moved, newCursor ? cursor : null, now);
-                if (!schedule.IsDue(presented, now))
-                {
-                    Thread.Sleep(pollMs);
+                    // Wake on the next frame's arrival rather than a fixed sleep: a late look
+                    // copies a newer frame than the due one and breaks the cadence.
+                    stream.WaitForFrameAfter(seq, poll);
                     continue;
                 }
 
@@ -151,9 +158,14 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
                     Thread.Sleep(pollMs);
                     continue;
                 }
-                bool copiedNewVideo = sequence != lastSequence;
-                long stamp = schedule.Accept(
-                    Presented(copiedNewVideo ? SpaFrameClock.ToTicks(presentedNs) : 0, moved, newCursor ? cursor : null, now), now);
+                // The read can hold a newer frame than the one judged due; stamp what was read.
+                long copiedPts = sequence != lastSequence && !moved ? SpaFrameClock.ToTicks(presentedNs) : 0;
+                if (copiedPts > 0 && sequence != seenSequence)
+                {
+                    schedule.Observe(copiedPts, now, (int)Math.Min(Math.Max(1, sequence - seenSequence), 1000));
+                    seenSequence = sequence;
+                }
+                long stamp = schedule.Accept(copiedPts, now, sourceFrame: copiedPts > 0);
                 lastSequence = sequence;
                 lastPacked = packed;
                 lastCursor = cursor;
@@ -164,7 +176,7 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
                 }
                 var frame = new CapturedFrame(FrameFormat.Bgra8Srgb, _width, _height, _width * 4, pixels,
                     _monitor, sdrWhiteInBufferUnits: 1.0);
-                if (!_queue.Writer.TryWrite(new RegionCaptureFrame(frame, stamp)))
+                if (!_queue.Writer.TryWrite(new RegionCaptureFrame(frame, stamp, schedule.Pacing)))
                 {
                     frame.Dispose();
                 }
@@ -174,16 +186,6 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
         {
             Faulted?.Invoke(ex);
         }
-    }
-
-    /// <summary>When what changed reached the screen, in Stopwatch ticks: the newest of the video
-    /// frame's pts and the cursor update's arrival; a region move happened now. 0 = nothing known.</summary>
-    private static long Presented(long videoTicks, bool moved, PipeWireCursorReader.State? newCursor, long now)
-    {
-        if (moved) return now;
-        long t = videoTicks;
-        if (newCursor is not null) t = Math.Max(t, newCursor.At);
-        return t;
     }
 
     public void Stop()

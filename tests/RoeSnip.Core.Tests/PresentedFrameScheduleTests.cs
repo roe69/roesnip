@@ -7,119 +7,204 @@ using Xunit;
 
 namespace RoeSnip.Core.Tests;
 
-/// <summary>Recording pacing: a polled source taking the newest frame of a compositor running at
-/// 60/120/144 Hz. Clock is nanoseconds. A frame's "content time" is its presentation time (pts); the
-/// recording is smooth when every emitted frame's stamp minus the first equals its pts minus the
-/// first, i.e. each frame is shown for exactly as long as it was on screen.</summary>
+/// <summary>Recording pacing against simulated compositors. Clock is nanoseconds. Source frame i is
+/// on screen from i * period (its content time); its pts carries +-1 ms jitter and it reaches the
+/// recorder 1-3 ms later. A recording is smooth when every emitted frame advances the content by the
+/// same number of source frames and is stamped exactly as far apart as its pts.</summary>
 public class PresentedFrameScheduleTests
 {
     private const long Ns = 1_000_000_000;
+    private const long Ms = 1_000_000;
 
-    /// <summary>Polls every ~5.1 ms (Thread.Sleep(5) plus deterministic jitter) for
-    /// <paramref name="durationMs"/>; a new source frame every 1/hz s (pts jitter optional).
-    /// <paramref name="presentedStamps"/> false = the old behaviour: RecordingSchedule on the poll
-    /// time, stamped with the poll time.</summary>
-    private static List<(long Stamp, long Pts)> Simulate(double hz, int fps, bool presentedStamps,
-        int durationMs = 3000, long ptsJitterNs = 0, double? stopAfterMs = null)
+    private readonly record struct Emitted(long Stamp, long Pts, long Index);
+
+    private sealed class Source
     {
-        double period = Ns / hz;
-        var presented = new PresentedFrameSchedule(fps, Ns);
-        var old = new RecordingSchedule(fps, Ns);
-        var emitted = new List<(long, long)>();
-        long lastSeq = -1;
-        long t = 1_000_000;
-        int i = 0;
-        while (t < durationMs * 1_000_000L)
+        public readonly double Period;
+        public readonly List<long> Index = new();
+        public readonly List<long> Pts = new();
+        public readonly List<long> Arrival = new();
+
+        /// <summary>Frame <paramref name="i"/> is never presented (about <paramref name="permille"/>
+        /// per thousand, scattered).</summary>
+        public static bool Dropped(long i, int permille) => i * 2654435761L % 1000 < permille;
+
+        public Source(double hz, int durationMs, int dropPermille = 0, int seed = 1, double stopAfterMs = double.MaxValue)
         {
-            long seq = (long)(t / period);
-            if (stopAfterMs is double stop) seq = Math.Min(seq, (long)(stop * 1_000_000 / period));
-            long jitter = -((seq * 7919) % 3) * ptsJitterNs; // a pts is never after its arrival
-            long pts = (long)Math.Round(seq * period) + jitter;
-            if (seq != lastSeq)
+            Period = Ns / hz;
+            var rng = new Random(seed);
+            for (long i = 1; i * Period < durationMs * (double)Ms; i++)
             {
-                if (presentedStamps)
-                {
-                    if (presented.IsDue(pts, t))
-                    {
-                        emitted.Add((presented.Accept(pts, t), pts));
-                        lastSeq = seq;
-                    }
-                }
-                else if (old.ShouldAccept(t))
-                {
-                    emitted.Add((t, pts));
-                    lastSeq = seq;
-                }
+                if (i * Period > stopAfterMs * Ms) break;
+                if (Dropped(i, dropPermille)) continue;
+                long pts = (long)Math.Round(i * Period + (rng.NextDouble() * 2 - 1) * Ms);
+                long arrival = pts + Ms + (long)(rng.NextDouble() * 2 * Ms);
+                if (Arrival.Count > 0) arrival = Math.Max(arrival, Arrival[^1]);
+                Index.Add(i);
+                Pts.Add(pts);
+                Arrival.Add(arrival);
             }
-            t += 5_080_000 + (i++ * 7919 % 300_000);
+        }
+    }
+
+    /// <summary>Every frame is offered on arrival (WGC callback, the Linux pump waking on a frame).</summary>
+    private static List<Emitted> RunEventDriven(Source src, ref PresentedFrameSchedule s)
+    {
+        var emitted = new List<Emitted>();
+        for (int k = 0; k < src.Pts.Count; k++)
+        {
+            s.Observe(src.Pts[k], src.Arrival[k]);
+            if (s.IsDue(src.Pts[k], src.Arrival[k]))
+            {
+                emitted.Add(new Emitted(s.Accept(src.Pts[k], src.Arrival[k]), src.Pts[k], src.Index[k]));
+            }
         }
         return emitted;
     }
 
-    /// <summary>Largest minus smallest (stamp offset - pts offset) over frames 2.., in ms. The first
-    /// frame is stamped "now" by design, so offsets are taken from the second.</summary>
-    private static double TimingErrorMs(List<(long Stamp, long Pts)> frames)
+    /// <summary>Polls every ~5.1 ms and sees only the newest frame (the macOS round trip, a
+    /// poll-only stream); the sequence delta tells how many frames passed.</summary>
+    private static List<Emitted> RunPolled(Source src, ref PresentedFrameSchedule s, int durationMs)
     {
-        double min = double.MaxValue, max = double.MinValue;
+        var emitted = new List<Emitted>();
+        int seen = -1, taken = -1, newest = -1, poll = 0;
+        for (long t = 0; t < durationMs * Ms; t += 5_080_000 + (poll++ * 7919 % 300_000))
+        {
+            while (newest + 1 < src.Arrival.Count && src.Arrival[newest + 1] <= t) newest++;
+            if (newest < 0 || newest == taken) continue;
+            if (newest != seen)
+            {
+                s.Observe(src.Pts[newest], t, seen < 0 ? 1 : newest - seen);
+                seen = newest;
+            }
+            if (s.IsDue(src.Pts[newest], t))
+            {
+                emitted.Add(new Emitted(s.Accept(src.Pts[newest], t), src.Pts[newest], src.Index[newest]));
+                taken = newest;
+            }
+        }
+        return emitted;
+    }
+
+    [Theory]
+    [InlineData(60.0, 50, 2)]
+    [InlineData(120.0, 50, 3)]
+    [InlineData(144.0, 50, 3)]
+    [InlineData(180.0, 50, 4)]
+    [InlineData(60.0, 30, 2)]
+    [InlineData(120.0, 30, 4)]
+    [InlineData(144.0, 30, 5)]
+    [InlineData(180.0, 30, 6)]
+    [InlineData(60.0, 60, 1)]
+    [InlineData(120.0, 60, 2)]
+    [InlineData(144.0, 60, 3)]
+    [InlineData(180.0, 60, 3)]
+    public void SteadySource_LocksToEveryNthFrame_WithExactStamps(double hz, int fps, int n)
+    {
+        var src = new Source(hz, 4000, dropPermille: 25);
+        var s = new PresentedFrameSchedule(fps, Ns);
+        var frames = RunEventDriven(src, ref s);
+
+        Assert.Equal(n, s.LockN);
+        Assert.InRange(s.SourceIntervalTicks, (long)(src.Period - Ms), (long)(src.Period + Ms));
+        // Stamp minus pts never changes: every interval is exactly the time the content was on screen.
         for (int k = 1; k < frames.Count; k++)
         {
-            double e = (frames[k].Stamp - frames[1].Stamp) - (frames[k].Pts - frames[1].Pts);
-            min = Math.Min(min, e);
-            max = Math.Max(max, e);
+            Assert.Equal(frames[0].Stamp - frames[0].Pts, frames[k].Stamp - frames[k].Pts);
         }
-        return (max - min) / 1e6;
-    }
-
-    [Theory]
-    [InlineData(60.0, 50)]
-    [InlineData(120.0, 50)]
-    [InlineData(144.0, 50)]
-    [InlineData(60.0, 30)]
-    [InlineData(120.0, 30)]
-    [InlineData(144.0, 30)]
-    [InlineData(60.0, 60)]
-    [InlineData(120.0, 60)]
-    [InlineData(144.0, 60)]
-    public void PresentedStamps_MatchTheContent_AndHoldTheRate(double hz, int fps)
-    {
-        var frames = Simulate(hz, fps, presentedStamps: true);
-        Assert.Equal(0.0, TimingErrorMs(frames), 3);
-        int max = (int)Math.Min(hz, fps) * 3 + 1;
-        Assert.InRange(frames.Count, (int)(max * 0.9), max);
-        for (int k = 1; k < frames.Count; k++) Assert.True(frames[k].Stamp > frames[k - 1].Stamp);
-    }
-
-    [Fact]
-    public void PollTimeStamps_JudderByUpToAFrame()
-    {
-        // The flaw this schedule fixes: 60 Hz content at 50 fps stamped with the poll time is off by
-        // up to a whole source frame, so motion steps unevenly though the screen was smooth.
-        Assert.True(TimingErrorMs(Simulate(60.0, 50, presentedStamps: false)) > 10.0);
-        Assert.True(TimingErrorMs(Simulate(144.0, 50, presentedStamps: false)) > 4.0);
-    }
-
-    [Theory]
-    [InlineData(60.0, 30, 33.333)]
-    [InlineData(120.0, 60, 16.667)]
-    [InlineData(120.0, 30, 33.333)]
-    public void ExactDivisor_PicksEveryNthFrame_DespitePtsJitter(double hz, int fps, double intervalMs)
-    {
-        var frames = Simulate(hz, fps, presentedStamps: true, ptsJitterNs: 200_000);
-        for (int k = 2; k < frames.Count; k++)
+        // After the warm-up the content advances N frames per emitted frame; more only where the
+        // Nth source frame was never presented.
+        for (int k = 20; k < frames.Count; k++)
         {
-            Assert.InRange((frames[k].Pts - frames[k - 1].Pts) / 1e6, intervalMs - 0.5, intervalMs + 0.5);
+            long step = frames[k].Index - frames[k - 1].Index;
+            if (step != n)
+            {
+                Assert.True(step > n && Source.Dropped(frames[k - 1].Index + n, 25),
+                    $"step {step} from frame {frames[k - 1].Index} without a dropped frame");
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(60.0, 2)]
+    [InlineData(120.0, 3)]
+    [InlineData(144.0, 3)]
+    public void PolledSource_StillLocks_AndStepsStayUniform(double hz, int n)
+    {
+        var src = new Source(hz, 4000, dropPermille: 25, seed: 7);
+        var s = new PresentedFrameSchedule(50, Ns);
+        var frames = RunPolled(src, ref s, 4000);
+
+        Assert.Equal(n, s.LockN);
+        int uniform = 0, steps = 0;
+        for (int k = 20; k < frames.Count; k++)
+        {
+            steps++;
+            if (frames[k].Index - frames[k - 1].Index == n) uniform++;
+            Assert.True(frames[k].Stamp > frames[k - 1].Stamp);
+        }
+        Assert.True(uniform * 100 >= steps * 85, $"{uniform} of {steps} steps were N");
+    }
+
+    [Fact]
+    public void RateChange_ReLocks()
+    {
+        var s = new PresentedFrameSchedule(50, Ns);
+        long t = Ms;
+        for (int i = 0; i < 40; i++, t += 16_666_667) s.Observe(t, t + Ms);
+        Assert.Equal(2, s.LockN);
+        for (int i = 0; i < 40; i++, t += 6_944_444) s.Observe(t, t + Ms);
+        Assert.Equal(3, s.LockN);
+    }
+
+    [Fact]
+    public void DamageDriven_IsUnlocked_AndTakesEveryChangeFarApart()
+    {
+        // Typing: a change every 30-400 ms. No cadence, so the time grid decides; every change is
+        // more than an interval after the last, so each one is taken at its own pts.
+        var rng = new Random(3);
+        var s = new PresentedFrameSchedule(50, Ns);
+        long pts = 10 * Ms;
+        var stamps = new List<(long Stamp, long Pts)>();
+        for (int i = 0; i < 60; i++)
+        {
+            pts += (30 + rng.Next(370)) * Ms;
+            long now = pts + 2 * Ms;
+            s.Observe(pts, now);
+            Assert.True(s.IsDue(pts, now));
+            stamps.Add((s.Accept(pts, now), pts));
+        }
+        Assert.Equal(0, s.LockN);
+        for (int k = 1; k < stamps.Count; k++)
+        {
+            Assert.Equal(stamps[k].Pts - stamps[k - 1].Pts, stamps[k].Stamp - stamps[k - 1].Stamp);
         }
     }
 
     [Fact]
-    public void DamageOnly_LastFrameBeforeTheSlot_IsStillEmitted_AtItsOwnTime()
+    public void Unlocked_LateFrame_DoesNotBurst()
     {
-        // 144 Hz motion that stops at 101 ms: the final frame lands before its 50 fps slot and no
-        // newer frame ever comes. It must still be recorded, stamped when it was presented.
-        var frames = Simulate(144.0, 50, presentedStamps: true, durationMs: 400, stopAfterMs: 101);
-        long lastPts = (long)Math.Round((long)(101 * 1_000_000 / (Ns / 144.0)) * (Ns / 144.0));
-        Assert.Equal(lastPts, frames[^1].Pts);
-        Assert.Equal(frames[^1].Stamp - frames[1].Stamp, frames[^1].Pts - frames[1].Pts);
+        // A frame far past its slot must not make the next one due at once (no 5 ms pairs).
+        var s = new PresentedFrameSchedule(50, Ns);
+        s.Accept(100 * Ms, 101 * Ms);
+        Assert.True(s.IsDue(190 * Ms, 191 * Ms));
+        s.Accept(190 * Ms, 191 * Ms);
+        Assert.False(s.IsDue(196 * Ms, 197 * Ms));
+        Assert.True(s.IsDue(208 * Ms, 209 * Ms));
+    }
+
+    [Theory]
+    [InlineData(144.0)]
+    [InlineData(180.0)]
+    public void MotionEnd_LastFrameIsTaken_AtItsOwnTime(double hz)
+    {
+        // Motion stops at 501 ms: the final frame is not an Nth frame and nothing newer comes.
+        var src = new Source(hz, 900, stopAfterMs: 501, seed: 5);
+        var s = new PresentedFrameSchedule(50, Ns);
+        var frames = RunPolled(src, ref s, 900);
+        Assert.True(s.LockN > 1);
+        Assert.Equal(src.Pts[^1], frames[^1].Pts);
+        Assert.Equal(frames[^1].Pts - frames[0].Pts, frames[^1].Stamp - frames[0].Stamp);
     }
 
     [Fact]
@@ -161,17 +246,26 @@ public class PresentedFrameScheduleTests
         Assert.Equal(1, stats.Duplicates);
         Assert.Equal(1, stats.SlowIntervals);
         Assert.Equal(
-            "recording pacing: 4 frame(s) emitted, 1 duplicate(s) dropped, interval min/avg/max 20.0/33.3/50.0 ms, 1 over 30.0 ms (target 50 fps)",
+            "recording pacing: 4 frame(s) emitted, 1 duplicate(s) dropped, interval min/avg/max 20.0/33.3/50.0 ms, sd 12.5 ms, 1 over 30.0 ms (target 50 fps); source not reported",
             stats.Summary());
+        stats.Source(new SourcePacing(720, 5.5556, 4, 2));
+        Assert.EndsWith("; source 720 frame(s), interval 5.56 ms, lock every 4 (45.0 fps), 2 gap(s)", stats.Summary());
+        stats.Source(new SourcePacing(30, 88.0, 0, 0));
+        Assert.EndsWith("; source 30 frame(s), interval 88.00 ms, unlocked, 0 gap(s)", stats.Summary());
     }
 
     [Theory]
     [InlineData(60.0)]
-    [InlineData(120.0)]
     [InlineData(144.0)]
-    public void GifDelays_CarryTheRemainder_SoTheTotalMatches(double hz)
+    [InlineData(180.0)]
+    public void GifDelays_DitherWithoutDrift(double hz)
     {
-        var frames = Simulate(hz, 50, presentedStamps: true, durationMs: 2000);
+        // 180 Hz at 50 is 22.2 ms per frame: delays must mix 2 and 3 cs with the running total
+        // staying near the real elapsed time at every frame (2 cs: the warm-up's grid can take a
+        // 16.7 ms gap, which the 2 cs floor rounds up until later frames pay it back).
+        var src = new Source(hz, 3000, seed: 11);
+        var s = new PresentedFrameSchedule(50, Ns);
+        var frames = RunEventDriven(src, ref s);
         string path = Path.Combine(Path.GetTempPath(), $"roesnip-pacing-{Guid.NewGuid():N}.gif");
         try
         {
@@ -183,16 +277,28 @@ public class PresentedFrameScheduleTests
             {
                 Assert.True(gif.AddFrame(k % 2 == 0 ? black : white, frames[k].Stamp - first));
             }
-            long end = frames[^1].Stamp - first + 20_000_000;
+            long end = frames[^1].Stamp - first + 20 * Ms;
             gif.FinalizeAndClose(end);
             gif.Dispose();
 
             var delays = ReadDelays(File.ReadAllBytes(path));
             Assert.Equal(frames.Count, delays.Count);
             Assert.All(delays, d => Assert.True(d >= 2));
-            int sum = 0;
-            foreach (int d in delays) sum += d;
-            Assert.InRange((double)sum, end / 10_000_000.0 - 1, end / 10_000_000.0 + 1);
+            long sumCs = 0;
+            for (int k = 0; k + 1 < frames.Count; k++)
+            {
+                sumCs += delays[k];
+                double realCs = (frames[k + 1].Stamp - first) / 10_000_000.0;
+                Assert.InRange((double)sumCs, realCs - 2.0, realCs + 2.0);
+            }
+            long totalCs = 0;
+            foreach (int d in delays) totalCs += d;
+            Assert.InRange((double)totalCs, end / 10_000_000.0 - 1.0, end / 10_000_000.0 + 1.0);
+            if (hz == 180.0)
+            {
+                Assert.Contains(2, delays);
+                Assert.Contains(3, delays);
+            }
         }
         finally
         {

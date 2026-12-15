@@ -32,7 +32,7 @@ internal sealed class MacRecordingTake
 
 /// <summary>macOS <see cref="IRegionCaptureSource"/>. MP4 takes: produces no frames (the helper
 /// records the file itself); Paused/SetOrigin/faults are forwarded to and from the helper. GIF takes:
-/// crops of the display's kept-open stream on the <see cref="RecordingSchedule"/> cadence, emitted
+/// crops of the display's kept-open stream on the <see cref="PresentedFrameSchedule"/> cadence, emitted
 /// only when the stream has a new frame or the region moved.</summary>
 public sealed class MacRegionCaptureSource : IRegionCaptureSource
 {
@@ -175,12 +175,13 @@ public sealed class MacRegionCaptureSource : IRegionCaptureSource
     /// <summary>GIF: region crops of the kept-open stream frame (no cursor, like a snip).</summary>
     private void GifPumpLoop()
     {
-        // Snapshots are requested on the poll schedule (one helper round trip per slot); frames are
-        // stamped with when the stream frame arrived in the helper (now - AgeMs), not the poll time.
-        var pollSchedule = new RecordingSchedule(_targetFps, Stopwatch.Frequency);
+        // Frames are judged and stamped on when the stream frame arrived in the helper (now - AgeMs),
+        // not the poll time. A round trip is asked for only once the next frame can be due.
         var schedule = new PresentedFrameSchedule(_targetFps, Stopwatch.Frequency);
         int pollMs = Math.Clamp(250 / _targetFps, 2, 50);
-        ulong lastSequence = ulong.MaxValue;
+        int idleMs = Math.Max(pollMs, 1000 / _targetFps); // the screen did not change: the old poll rate
+        ulong lastSequence = ulong.MaxValue; // last frame taken
+        ulong seenSequence = ulong.MaxValue; // last frame fed to the cadence estimate
         long lastPacked = long.MinValue;
         int failures = 0;
         FileLog.Write($"RoeSnip: GIF recording from the scksnap stream, region {_width}x{_height} on {_monitor.DeviceName}");
@@ -193,12 +194,13 @@ public sealed class MacRegionCaptureSource : IRegionCaptureSource
                 continue;
             }
             long now = Stopwatch.GetTimestamp();
-            if (!pollSchedule.ShouldAccept(now))
+            long packed = Volatile.Read(ref _originPacked);
+            long wanted = schedule.NextDuePresented;
+            if (packed == lastPacked && wanted > now)
             {
-                Thread.Sleep(pollMs);
+                Thread.Sleep((int)Math.Clamp((wanted - now) * 1000 / Stopwatch.Frequency, 1, pollMs));
                 continue;
             }
-            long packed = Volatile.Read(ref _originPacked);
             var (left, top) = Unpack(packed);
             ScksnapFrame raw;
             try
@@ -218,11 +220,26 @@ public sealed class MacRegionCaptureSource : IRegionCaptureSource
             }
             if ((raw.Sequence == lastSequence && packed == lastPacked) || raw.Width != _width || raw.Height != _height)
             {
+                Thread.Sleep(idleMs);
                 continue;
             }
-            // A region move is new content now; otherwise the frame arrived AgeMs before the request.
-            long presented = packed != lastPacked ? now : now - raw.AgeMs * Stopwatch.Frequency / 1000;
-            long stamp = schedule.Accept(presented, now);
+            // The frame arrived AgeMs before the request; a region move is new content now (0).
+            long arrived = now - raw.AgeMs * Stopwatch.Frequency / 1000;
+            if (raw.Sequence != seenSequence)
+            {
+                int frames = seenSequence == ulong.MaxValue || raw.Sequence <= seenSequence
+                    ? 1 : (int)Math.Min(raw.Sequence - seenSequence, 1000UL);
+                schedule.Observe(arrived, now, frames);
+                seenSequence = raw.Sequence;
+            }
+            bool moved = packed != lastPacked;
+            long presented = moved ? 0 : arrived;
+            if (!schedule.IsDue(presented, now))
+            {
+                Thread.Sleep(pollMs);
+                continue;
+            }
+            long stamp = schedule.Accept(presented, now, sourceFrame: !moved);
             lastSequence = raw.Sequence;
             lastPacked = packed;
             CapturedFrame frame;
@@ -235,7 +252,7 @@ public sealed class MacRegionCaptureSource : IRegionCaptureSource
                 RaiseFaulted(ex);
                 return;
             }
-            if (!_queue.Writer.TryWrite(new RegionCaptureFrame(frame, stamp)))
+            if (!_queue.Writer.TryWrite(new RegionCaptureFrame(frame, stamp, schedule.Pacing)))
             {
                 frame.Dispose();
             }

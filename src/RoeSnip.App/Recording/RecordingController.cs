@@ -899,6 +899,7 @@ public sealed class RecordingSession
                 while (reader.TryRead(out var queued))
                 {
                     var frame = queued.Frame;
+                    pacing.Source(queued.Source);
                     bool frameKeptAsRawBaseline = false;
                     try
                     {

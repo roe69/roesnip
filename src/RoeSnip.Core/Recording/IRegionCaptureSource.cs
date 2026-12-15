@@ -11,8 +11,9 @@ namespace RoeSnip.Core.Recording;
 /// RoeSnip.Platform.Windows, for why that distinction matters for the ring's own stall-avoidance).
 /// Mirrors the WPF app's own internal <c>QueuedFrame</c> (Recording/RegionRecorder.cs) - public here
 /// because the producer (a Platform.* assembly) and the consumer (RoeSnip.App's own RegionRecorder)
-/// live in different assemblies.</summary>
-public readonly record struct RegionCaptureFrame(CapturedFrame Frame, long TimestampTicks);
+/// live in different assemblies. <see cref="Source"/> is the schedule's cadence numbers for the
+/// pacing log line (default = not reported).</summary>
+public readonly record struct RegionCaptureFrame(CapturedFrame Frame, long TimestampTicks, SourcePacing Source = default);
 
 /// <summary>The per-OS entry point for CONTINUOUS, region-cropped capture during a recording take -
 /// mirrors <see cref="RoeSnip.Core.Capture.ICaptureBackend"/>'s per-OS-entry-point shape, but for a

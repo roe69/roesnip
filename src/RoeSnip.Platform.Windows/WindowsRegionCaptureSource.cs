@@ -171,6 +171,7 @@ public sealed class WindowsRegionCaptureSource : IRegionCaptureSource
             // callback time - see PresentedFrameSchedule. State lives inside this lock with the ring.
             long now = System.Diagnostics.Stopwatch.GetTimestamp();
             long presented = (long)(frame.SystemRelativeTime.Ticks * (System.Diagnostics.Stopwatch.Frequency / 1e7));
+            _schedule.Observe(presented, now); // WGC calls back once per presented frame
             if (!_schedule.IsDue(presented, now))
             {
                 return; // throttled - frame.Dispose() via the using above, no GPU work done
@@ -250,7 +251,7 @@ public sealed class WindowsRegionCaptureSource : IRegionCaptureSource
 
             var cropped = new CapturedFrame(
                 frameFormat, w, h, stride, pixels, _monitor, sdrWhiteInBufferUnits: _monitor.SdrWhiteNits / 80.0);
-            if (!_queue.Writer.TryWrite(new RegionCaptureFrame(cropped, _stagingTimestamps[slot])))
+            if (!_queue.Writer.TryWrite(new RegionCaptureFrame(cropped, _stagingTimestamps[slot], _schedule.Pacing)))
             {
                 cropped.Dispose(); // writer already completed (Stop() raced us) - drop it
             }
