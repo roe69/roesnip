@@ -2120,3 +2120,10 @@ because a correct implementation needs live hardware this repo cannot exercise.
   28, 30 and 184 get enabled false through `defaults write ... -dict-add`, originals in
   `MacSymbolicHotkeyBackup` ("" for an absent entry), then `activateSettings -u`. A Mac user who
   already saved settings keeps the PrintScreen hotkey (F13 on a Mac) until they change it.
+- [ ] 42-overlay-start-parity (code landed, not built or run on any OS): how the overlay starts.
+  | Gap | WPF | Avalonia Windows | Linux | macOS |
+  |---|---|---|---|---|
+  | Monitor added/removed while running | had (DisplaySettingsChanged, 1 s debounce, forced WGC re-provision, flash + pool rebuild) | added (same event in `AppShell/DisplayChangeWatch.cs`, `WgcCapturer.Prewarm(forceReprovision)`) | added (Avalonia Screens.Changed = XRandR; a Wayland screencast lacking a stream for a monitor is reopened from the token by the next user capture instead of that capture missing it; before: the first capture failed that monitor and reopened for the one after) | added (Screens.Changed refreshes the monitor cache); scksnap had (closes its streams on didChangeScreenParameters, lists displays per request) |
+  `DisplayChangeWatch` logs `monitors changed (...)`; Linux adds `screencast snapshot: monitors
+  changed, ...`. The Wayland reopen never runs from the event or a background capture: a restore
+  that no longer matches can show the share dialog, which may only follow a user's capture.

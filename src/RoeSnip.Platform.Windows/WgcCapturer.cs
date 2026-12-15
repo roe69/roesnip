@@ -219,7 +219,7 @@ public sealed class WgcCapturer : IScreenCapturer
     /// discards it - that pays the session handshake (and briefly shows the OS capture border,
     /// accepted at startup per the r5-latency brief; the session is disposed immediately, so no
     /// border persists).</summary>
-    public static void Prewarm(MonitorInfo monitor, bool throwawayFrame)
+    public static void Prewarm(MonitorInfo monitor, bool throwawayFrame, bool forceReprovision = false)
     {
         if (throwawayFrame)
         {
@@ -230,7 +230,10 @@ public sealed class WgcCapturer : IScreenCapturer
         var slot = s_slots.GetOrAdd(monitor.DeviceName, _ => new MonitorSlot());
         lock (slot.Gate)
         {
-            if (!IsReusable(slot.Resources, monitor))
+            // forceReprovision (display change): a re-attached display can keep its handle and size
+            // while the cached item still belongs to the detached one, so identity checks cannot be
+            // trusted there (same as the WPF app).
+            if (forceReprovision || !IsReusable(slot.Resources, monitor))
             {
                 slot.Resources?.Dispose();
                 slot.Resources = null;

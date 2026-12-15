@@ -68,9 +68,8 @@ public sealed class TrayApp : ITrayNotifier
 #if WINDOWS
     // Kept in a field so ExitApplication can DETACH it (SystemEvents is process-global): a
     // broadcast landing after teardown must not run a resume re-warm against a shut-down app.
-    // Ported from the WPF app's identical field/detach pair; the App has no
-    // DisplaySettingsChanged subscription to mirror (see docs/parity.md), so only this one
-    // applies here.
+    // Ported from the WPF app's identical field/detach pair (the DisplaySettingsChanged one lives
+    // in DisplayChangeWatch).
     private PowerModeChangedEventHandler? _powerModeChangedHandler;
     // Dedup for OnSystemResumed: it can now fire from TWO sources for one wake (the
     // PowerRegisterSuspendResumeNotification callback - see Platform.Windows
@@ -728,6 +727,7 @@ public sealed class TrayApp : ITrayNotifier
 
         _pipeListenerCts?.Cancel();
         _hotkeyManager?.Dispose();
+        DisplayChangeWatch.Stop();
 #if WINDOWS
         // SystemEvents is process-global: detach BEFORE the lifetime shuts down, so a power
         // broadcast landing during teardown can't fire OnSystemResumed against a torn-down app.
@@ -830,6 +830,8 @@ public sealed class TrayApp : ITrayNotifier
             RoeSnip.Platform.Linux.SleepResumeWatch.Register(OnLinuxResumed);
         }
 #endif
+        // Monitor added/removed/re-moded while running (the WPF app's DisplaySettingsChanged).
+        DisplayChangeWatch.Start(OnDisplaysChanged);
 
         var thread = new Thread(RunWarmup)
         {
@@ -838,6 +840,22 @@ public sealed class TrayApp : ITrayNotifier
             Name = "RoeSnip-Warmup",
         };
         thread.Start();
+    }
+
+    /// <summary><see cref="DisplayChangeWatch"/> callback (thread pool). Windows: monitor cache,
+    /// flash windows and a forced WGC slot re-provision. Linux: the same cache refresh, and the
+    /// Wayland screencast is told so the next capture reopens it when a monitor has no stream.
+    /// macOS: the cache refresh; scksnap closes its own snapshot streams on a display change and
+    /// lists displays per request.</summary>
+    private static void OnDisplaysChanged()
+    {
+        RefreshMonitorCacheInBackground(prewarmFlash: true, reprovisionWgc: true);
+#if LINUX_BACKEND
+        if (OperatingSystem.IsLinux())
+        {
+            RoeSnip.Platform.Linux.ScreenCastMonitorWatch.NoteMonitorsChanged();
+        }
+#endif
     }
 
 #if LINUX_BACKEND
@@ -942,9 +960,9 @@ public sealed class TrayApp : ITrayNotifier
             // Second pass for late-attaching monitors: after a wake the DP links routinely retrain
             // one by one for seconds (the WPF log shows 1 monitor, then all 3 about 4 s later, on
             // every wake), so the pass above can miss monitors that were not attached yet at
-            // settle+3s. The WPF app covers this with its DisplaySettingsChanged subscription; this
-            // app has none (docs/parity.md), so a single delayed re-provision pass is its
-            // substitute - a no-op for slots the first pass already provisioned.
+            // settle+3s. DisplayChangeWatch also catches those; this delayed pass stays as the belt
+            // for a wake whose late monitors raise no display event - a no-op for slots the first
+            // pass already provisioned.
             try
             {
                 await Task.Delay(TimeSpan.FromSeconds(12));
@@ -1023,13 +1041,13 @@ public sealed class TrayApp : ITrayNotifier
     /// timeout (observed live 2026-07-22 on the WPF daily driver: CO_E_SERVER_EXEC_FAILURE
     /// surfacing exactly 120 s after the call) - sequential prewarm would serialize that worst
     /// case per monitor. Ported from the WPF app's identical helper.</summary>
-    private static void ReprovisionWgcSlots(System.Collections.Generic.IReadOnlyList<MonitorInfo> monitors)
+    private static void ReprovisionWgcSlots(System.Collections.Generic.IReadOnlyList<MonitorInfo> monitors, bool force = false)
     {
         Parallel.ForEach(monitors, monitor =>
         {
             try
             {
-                RoeSnip.Platform.Windows.WgcCapturer.Prewarm(monitor, throwawayFrame: false);
+                RoeSnip.Platform.Windows.WgcCapturer.Prewarm(monitor, throwawayFrame: false, forceReprovision: force);
             }
             catch (Exception ex)
             {
@@ -1110,16 +1128,13 @@ public sealed class TrayApp : ITrayNotifier
     }
 
     /// <summary>Item 18: background monitor re-enumeration for <see cref="s_cachedMonitors"/>,
-    /// called after every capture flow (ObserveCaptureTask's finally) and by the post-resume
-    /// re-warm (OnSystemResumed, with <paramref name="prewarmFlash"/> so the parked flash windows
-    /// are rebuilt against the settled topology too - PrewarmFlash itself refuses to touch windows
-    /// while a flash/session is live). No display-change hook yet (unlike the WPF reference's
-    /// SystemEvents.DisplaySettingsChanged subscription) - a monitor set change is instead picked
-    /// up lazily by the next trigger's own TryShowFlash/FlashDimmer.ShowAll call, whose cold-build
-    /// path (FlashDimmer.EnsureCreated's own set-comparison) already handles a stale cached list
-    /// correctly, just without the pre-warm before that one trigger. Acceptable: docking/resolution
-    /// changes are rare compared to the steady-state hot path this item optimizes for.</summary>
-    private static void RefreshMonitorCacheInBackground(bool prewarmFlash = false)
+    /// called after every capture flow (ObserveCaptureTask's finally), by the post-resume re-warm
+    /// and by <see cref="DisplayChangeWatch"/> (with <paramref name="prewarmFlash"/> so the flash
+    /// windows are rebuilt against the settled topology too - PrewarmFlash itself refuses to touch
+    /// windows while a flash/session is live). <paramref name="reprovisionWgc"/> (display change,
+    /// Windows) force-reprovisions every WGC slot, as the WPF app does: a re-attached display can
+    /// keep its handle and size while the cached item belongs to the detached one.</summary>
+    private static void RefreshMonitorCacheInBackground(bool prewarmFlash = false, bool reprovisionWgc = false)
     {
         _ = Task.Run(() =>
         {
@@ -1127,6 +1142,13 @@ public sealed class TrayApp : ITrayNotifier
             {
                 var monitors = new CaptureService().EnumerateMonitors();
                 Volatile.Write(ref s_cachedMonitors, monitors);
+#if WINDOWS
+                if (reprovisionWgc)
+                {
+                    ReprovisionWgcSlots(monitors, force: true);
+                    FileLog.Write($"RoeSnip: WGC capture slots re-provisioned for {monitors.Count} monitor(s) after a display change");
+                }
+#endif
                 if (prewarmFlash && monitors.Count > 0)
                 {
                     // Marshalled to the UI thread like WarmupFlashWindows - flash windows are
