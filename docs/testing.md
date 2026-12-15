@@ -125,7 +125,12 @@ now, not four fixed chips, so `fpsRange` replaces the old `allowedFps` array) - 
 While an overlay session is up, `state` also reports `loupeRadius` (the magnifier's sample radius,
 1-15; every session opens at 15 = max zoom out) and `pointerScale` (the pointer-speed multiplier the
 mouse hook applies right now: `(2r+1)/31` floored at 0.1, and `1.0` whenever the loupe is not up,
-e.g. once a selection exists). Both are `null` outside an overlay session.
+e.g. once a selection exists), and `pointerScaleApplied` (true when the OS pointer really moves at
+`pointerScale`: the Windows hook always, Linux once the desktop setting is written - poll ~200 ms after
+a `zoom` - macOS while the cursor is detached; false while zoomed where the OS has no mechanism). All `null`
+outside an overlay session. On Linux the log shows `pointer scale F applied via <mechanism> (...)` and
+`pointer speed restored via <mechanism> (...)`, and `pointer-speed-restore.json` sits in the config
+directory while a setting is changed.
 
 #### `zoom`
 

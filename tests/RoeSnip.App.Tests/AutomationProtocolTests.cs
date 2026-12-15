@@ -515,11 +515,12 @@ public class AutomationProtocolTests
     {
         var state = new AutomationProtocol.StateSnapshot(
             "overlay", null, null, null, null, null, null,
-            new List<AutomationProtocol.MonitorDto>(), 5, 0.3548387);
+            new List<AutomationProtocol.MonitorDto>(), 5, 0.3548387, false);
         string json = AutomationProtocol.SerializeState(state);
 
         Assert.Contains("\"loupeRadius\":5", json);
         Assert.Contains("\"pointerScale\":0.3548", json);
+        Assert.Contains("\"pointerScaleApplied\":false", json);
     }
 
     [Fact]
@@ -531,6 +532,7 @@ public class AutomationProtocolTests
 
         Assert.Contains("\"loupeRadius\":null", json);
         Assert.Contains("\"pointerScale\":null", json);
+        Assert.Contains("\"pointerScaleApplied\":null", json);
     }
 
     // ---------- KnownCommands ----------

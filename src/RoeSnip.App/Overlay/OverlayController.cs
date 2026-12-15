@@ -57,8 +57,9 @@ public static class OverlayController
 
     internal static RectPhysical? GetSelectionForAutomation() => s_activeSession?.GetSelectionForAutomation();
 
-    /// <summary>Loupe radius and the pointer speed factor the hook uses right now, for `state`.</summary>
-    internal static (int Radius, double Scale)? GetLoupeForAutomation() => s_activeSession?.GetLoupeForAutomation();
+    /// <summary>Loupe radius, the pointer speed factor wanted right now and whether the OS pointer
+    /// moves at it, for `state`.</summary>
+    internal static (int Radius, double Scale, bool Applied)? GetLoupeForAutomation() => s_activeSession?.GetLoupeForAutomation();
 
     /// <summary>`zoom` automation command: same path as the mouse wheel (OverlayWindow.ApplyLoupeRadius).</summary>
     internal static string? SetZoomForAutomation(int radius)
@@ -556,8 +557,17 @@ public static class OverlayController
             }
         }
 
-        internal (int Radius, double Scale)? GetLoupeForAutomation() =>
-            _activeWindow is { } w ? (w.LoupeRadius, CurrentPointerScale()) : null;
+        internal (int Radius, double Scale, bool Applied)? GetLoupeForAutomation()
+        {
+            if (_activeWindow is not { } w)
+            {
+                return null;
+            }
+            double scale = CurrentPointerScale();
+            // The settings-based backends (Linux) apply a change within ~50 ms plus the write.
+            bool applied = _pointerHook is IPointerScaleStatus status && Math.Abs(status.AppliedFactor - scale) < 1e-3;
+            return (w.LoupeRadius, scale, applied);
+        }
 
         internal string? SetZoomForAutomation(int radius)
         {
@@ -624,8 +634,8 @@ public static class OverlayController
                 return Task.FromResult<OverlayResult?>(null);
             }
 
-            // Slows the pointer while the loupe is zoomed in (Windows only; null elsewhere). Removed
-            // in Finish(), which every exit path below reaches.
+            // Slows the pointer while the loupe is zoomed in (null when the OS offers no way).
+            // Removed in Finish(), which every exit path below reaches.
             _pointerHook = PointerSensitivityRegistry.Current?.Install(CurrentPointerScale);
 
             // If showing (or activating) one of these windows throws partway through, every window

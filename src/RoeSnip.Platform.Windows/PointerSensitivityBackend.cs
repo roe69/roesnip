@@ -22,7 +22,7 @@ internal sealed class WindowsPointerSensitivityBackend : IPointerSensitivityBack
     }
 }
 
-internal sealed class PointerScaleHook : IDisposable
+internal sealed class PointerScaleHook : IDisposable, IPointerScaleStatus
 {
     private const int WhMouseLl = 14;
     private const int WmMouseMove = 0x0200;
@@ -91,6 +91,9 @@ internal sealed class PointerScaleHook : IDisposable
     }
 
     public bool IsInstalled => _hookHandle != IntPtr.Zero;
+
+    /// <summary>The hook scales every move by the live factor. UI thread.</summary>
+    public double AppliedFactor => IsInstalled && _disposed == 0 ? _getFactor() : 1.0;
 
     private IntPtr HookProc(int nCode, IntPtr wParam, IntPtr lParam)
     {

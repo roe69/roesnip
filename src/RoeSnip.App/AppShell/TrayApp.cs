@@ -151,6 +151,12 @@ public sealed class TrayApp : ITrayNotifier
         }
 
         s_initialAction = initialAction;
+        // A killed resident can leave the desktop pointer speed slowed (Linux): put it back.
+        _ = Task.Run(() =>
+        {
+            try { RoeSnip.Core.Overlay.PointerSensitivityRegistry.Current?.RepairLeftover(); }
+            catch (Exception ex) { FileLog.Write($"RoeSnip: pointer speed repair failed: {ex.Message}"); }
+        });
         // Dev-gated automation channel (AppShell/AutomationServer.cs): read from the REAL process
         // args (not whatever CliOptions parsed args into) so ROESNIP_AUTOMATION=1 or a literal
         // `--automation` argument gates it the same way regardless of which entry point led here -
