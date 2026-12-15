@@ -140,7 +140,15 @@ public partial class SettingsWindow : Avalonia.Controls.Window
         {
             WaylandHotkeyCaption.Foreground = muted;
         }
-        TakeOverPrintScreenSection.IsVisible = OperatingSystem.IsLinux();
+        if (OperatingSystem.IsMacOS())
+        {
+            TakeOverPrintScreenCheckBox.Content = "Turn off the macOS screenshot shortcuts (Cmd+Shift+3, 4 and 5)";
+            TakeOverPrintScreenHint.Text = "Unticked, the macOS screenshot shortcuts come back.";
+        }
+        else if (OperatingSystem.IsWindows())
+        {
+            TakeOverPrintScreenHint.Text = "Unticked, PrintScreen opens Snipping Tool again and RoeSnip uses Ctrl+PrintScreen.";
+        }
         TakeOverPrintScreenCheckBox.IsChecked = _original.TakeOverSystemPrintScreen;
         InstantCaptureSection.IsVisible = InstantCaptureAccess.Applies;
         RefreshInstantCaptureStatus();
