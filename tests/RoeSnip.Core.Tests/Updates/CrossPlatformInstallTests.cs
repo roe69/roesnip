@@ -150,8 +150,10 @@ public sealed class CrossPlatformInstallTests : IDisposable
         Assert.Contains("\nType=Application\n", content);
         Assert.Contains("\nExec=\"/home/u/.local/share/RoeSnip/RoeSnip.AppImage\"\n", content);
         Assert.Contains("\nIcon=roesnip\n", content);
-        Assert.Contains("\nActions=Capture;\n", content);
+        Assert.Contains("\nActions=Capture;Settings;\n", content);
         Assert.Contains("\n[Desktop Action Capture]\nName=Capture\nExec=\"/home/u/.local/share/RoeSnip/RoeSnip.AppImage\" capture\n", content);
+        Assert.Contains("\n[Desktop Action Settings]\nName=Settings\nExec=\"/home/u/.local/share/RoeSnip/RoeSnip.AppImage\" settings\n", content);
+        Assert.True(DesktopIntegrationFiles.EntryLaunches(content, "/home/u/.local/share/RoeSnip/RoeSnip.AppImage"));
         Assert.Contains("\nX-AppImage-Version=2.6.0\n", content);
     }
 

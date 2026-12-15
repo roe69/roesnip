@@ -27,7 +27,8 @@ public static class DesktopIntegrationFiles
     }
 
     /// <summary>~/.local/share/applications/net.roelite.roesnip.desktop: launches the AppImage; the "Capture"
-    /// action runs the `capture` verb (signals the resident, or starts one and captures).
+    /// action runs the `capture` verb (signals the resident, or starts one and captures), "Settings"
+    /// the `settings` verb. An installed copy rewrites an older entry on start (EnsureMenuEntry).
     /// <paramref name="noDisplay"/> hides it from menus (a portal-only entry for a non-installed run);
     /// the portal still resolves a hidden entry.</summary>
     public static string LinuxMenuEntry(string appImagePath, string? version, bool noDisplay = false)
@@ -52,11 +53,16 @@ public static class DesktopIntegrationFiles
         {
             sb.Append("X-AppImage-Version=").Append(version).Append('\n');
         }
-        sb.Append("Actions=Capture;\n");
+        sb.Append("Actions=Capture;Settings;\n");
         sb.Append('\n');
         sb.Append("[Desktop Action Capture]\n");
         sb.Append("Name=Capture\n");
         sb.Append("Exec=").Append(exec).Append(" capture\n");
+        // Settings without a tray icon (stock GNOME has no tray).
+        sb.Append('\n');
+        sb.Append("[Desktop Action Settings]\n");
+        sb.Append("Name=Settings\n");
+        sb.Append("Exec=").Append(exec).Append(" settings\n");
         return sb.ToString();
     }
 
