@@ -171,6 +171,15 @@ instead, `{"cmd":"key","key":"A","ctrl":true}` selects the whole monitor. In the
 `"cursor":"Hand"` and the matching `"up":true` puts the previous cursor back; the WPF app reads
 the live keyboard for that cursor, so a fed Shift does not show it there.
 
+#### `palette`
+
+`{"cmd":"palette","index":0}` opens the Replace colour picker of toolbar swatch `index` (0 = first),
+the same picker its right-click "Replace..." opens, so a `screenshot` can show it. Needs an overlay
+with a selection (the toolbar is up). The WPF app opens the Windows colour dialog after replying
+(it is modal); the Avalonia app opens its own picker (saturation/value square, hue strip, hex box,
+quick-pick swatches) under the swatch, and `escape` closes it with the overlay. The WPF dialog is the
+system's own and closes with its Cancel button.
+
 #### `trigger`
 
 Opens the capture overlay - the same action as `--signal-capture` / the hotkey / the tray icon's
@@ -638,6 +647,8 @@ reference) - `mode` is `idle`/`overlay` while no recording is active, and `setup
   (`"ok":true`) if already idle.
 - **`key`** - `{"cmd":"key","key":"Left","shift":true}`: one key through the overlay's key
   handler, same shape and reply as the WPF app's (see `key` above).
+- **`palette`** - `{"cmd":"palette","index":0}`: opens that swatch's Replace colour picker (see
+  `palette` above).
 - **`screenshot`** - `{"cmd":"screenshot","path":"C:\\temp\\shot.png","rect":{...}}`. Captures via
   this app's OWN `CaptureService`/`SdrImage`/`PngWriter` pipeline (the same one `--capture` and
   the interactive overlay use), not a raw desktop grab - fully portable, but means an explicit

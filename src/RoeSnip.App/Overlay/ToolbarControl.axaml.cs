@@ -395,6 +395,19 @@ public partial class ToolbarControl : UserControl
     /// (ToolbarControl.xaml.cs:262-274), swapping WPF's ColorDialog for ColorReplaceFlyout since
     /// this control (not OverlayWindow) is the one holding the swatch Control the flyout anchors
     /// to.</summary>
+    /// <summary>`palette` automation command: opens swatch <paramref name="index"/>'s Replace picker,
+    /// the same one its "Replace..." menu item opens. Returns an error or null.</summary>
+    internal string? OpenReplaceForAutomation(int index)
+    {
+        if (index < 0 || index >= _colorSwatchPanel.Children.Count
+            || _colorSwatchPanel.Children[index] is not ToggleButton { Tag: Color color } swatch)
+        {
+            return $"no palette swatch {index}";
+        }
+        ColorReplaceFlyout.Show(swatch, color, picked => PaletteReplaceRequested?.Invoke(index, picked));
+        return null;
+    }
+
     private ContextMenu BuildSwatchContextMenu(int paletteIndex, ToggleButton swatch, Color currentColor)
     {
         var replaceItem = new MenuItem { Header = "Replace..." };

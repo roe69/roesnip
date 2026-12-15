@@ -470,6 +470,18 @@ public class AutomationProtocolTests
         Assert.Equal(valid, AutomationProtocol.ValidateArgs("key", request) is null);
     }
 
+    [Theory]
+    [InlineData("{\"cmd\":\"palette\",\"index\":0}", true)]
+    [InlineData("{\"cmd\":\"palette\",\"index\":9}", true)]
+    [InlineData("{\"cmd\":\"palette\"}", false)]
+    [InlineData("{\"cmd\":\"palette\",\"index\":-1}", false)]
+    [InlineData("{\"cmd\":\"palette\",\"index\":1.5}", false)]
+    public void ValidateArgs_Palette(string json, bool valid)
+    {
+        var request = AutomationProtocol.TryParseRequest(json, out _)!;
+        Assert.Equal(valid, AutomationProtocol.ValidateArgs("palette", request) is null);
+    }
+
     [Fact]
     public void SerializeKeyResult_AddsHandledAndCursorToTheState()
     {
@@ -578,7 +590,7 @@ public class AutomationProtocolTests
             new[]
             {
                 "state", "trigger", "select", "record", "preset", "fps", "chrome", "escape", "screenshot",
-                "confirm", "settings", "lastcapture", "tray", "zoom", "toast", "key",
+                "confirm", "settings", "lastcapture", "tray", "zoom", "toast", "key", "palette",
             },
             AutomationProtocol.KnownCommands);
     }

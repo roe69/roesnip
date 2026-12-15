@@ -1566,6 +1566,12 @@ public partial class OverlayWindow : Window
         return (handled, StandardCursors.NameOf(Cursor));
     }
 
+    /// <summary>`palette` automation command: opens a swatch's Replace picker on the toolbar.</summary>
+    internal string? OpenPaletteReplaceForAutomation(int index) =>
+        _toolbar is { IsVisible: true } toolbar
+            ? toolbar.OpenReplaceForAutomation(index)
+            : "no toolbar on this monitor (select first)";
+
     private void OnPreviewKeyUp(object? sender, KeyEventArgs e)
     {
         if (!SessionInputSuspended)

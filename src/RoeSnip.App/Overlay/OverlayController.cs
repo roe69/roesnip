@@ -85,6 +85,13 @@ public static class OverlayController
     internal static (bool Handled, string Cursor)? KeyForAutomation(Avalonia.Input.Key key, Avalonia.Input.KeyModifiers modifiers, bool up) =>
         s_activeSession?.KeyForAutomation(key, modifiers, up);
 
+    /// <summary>`palette` automation command: opens swatch N's Replace picker on the active window.</summary>
+    internal static string? OpenPaletteReplaceForAutomation(int index)
+    {
+        var session = s_activeSession;
+        return session is null ? "no active overlay session" : session.OpenPaletteReplaceForAutomation(index);
+    }
+
     internal static string? CancelForAutomation()
     {
         var session = s_activeSession;
@@ -582,6 +589,9 @@ public static class OverlayController
 
         internal (bool Handled, string Cursor)? KeyForAutomation(Avalonia.Input.Key key, Avalonia.Input.KeyModifiers modifiers, bool up) =>
             _activeWindow?.ProcessKeyForAutomation(key, modifiers, up);
+
+        internal string? OpenPaletteReplaceForAutomation(int index) =>
+            _activeWindow is { } w ? w.OpenPaletteReplaceForAutomation(index) : "no overlay window";
 
         internal string? SetZoomForAutomation(int radius)
         {
