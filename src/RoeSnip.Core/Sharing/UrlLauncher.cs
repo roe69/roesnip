@@ -11,10 +11,15 @@ public static class UrlLauncher
 {
     private static readonly TimeSpan ExitWait = TimeSpan.FromSeconds(5);
 
-    /// <summary>Only http(s) pages are ever handed to the OS opener.</summary>
+    /// <summary>The Screen Recording pane of macOS System Settings (Privacy &amp; Security).</summary>
+    public const string MacScreenRecordingSettings =
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
+
+    /// <summary>Only http(s) pages, plus macOS System Settings panes, are handed to the OS opener.</summary>
     public static bool IsOpenable(string? url) =>
         Uri.TryCreate(url, UriKind.Absolute, out var uri)
-        && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp);
+        && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp
+            || uri.Scheme == "x-apple.systempreferences");
 
     /// <summary>The Linux openers tried in order: program and its leading arguments.</summary>
     public static IReadOnlyList<string[]> LinuxOpeners { get; } = new[]

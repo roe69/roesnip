@@ -587,6 +587,17 @@ public sealed class TrayApp : ITrayNotifier
         {
             await captureTask;
         }
+#if MACOS_BACKEND
+        catch (RoeSnip.Platform.MacOS.ScreenRecordingPermissionDeniedException ex)
+        {
+            FileLog.Write($"RoeSnip: capture refused, Screen Recording is not allowed: {ex.Message}");
+            ShowToast(
+                "RoeSnip needs Screen Recording. Click to open System Settings, turn RoeSnip on, then try again.",
+                isError: true,
+                durationMs: 10000,
+                onClick: () => UrlLauncher.Open(UrlLauncher.MacScreenRecordingSettings, "screen recording toast"));
+        }
+#endif
         catch (Exception ex)
         {
             ShowError($"Capture failed: {ex.Message}");

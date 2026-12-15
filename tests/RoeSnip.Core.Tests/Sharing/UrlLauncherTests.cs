@@ -25,6 +25,7 @@ public class UrlLauncherTests
     [Theory]
     [InlineData("https://github.com/roe69/roesnip/releases/tag/v1.2.3", true)]
     [InlineData("http://example.com", true)]
+    [InlineData(UrlLauncher.MacScreenRecordingSettings, true)]
     [InlineData("file:///etc/passwd", false)]
     [InlineData("javascript:alert(1)", false)]
     [InlineData("not a url", false)]
