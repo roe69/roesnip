@@ -1157,19 +1157,45 @@ public static class OverlayController
             }
         }
 
-        /// <summary>Record MP4/GIF (item 21) - a single-monitor selection only (spanning/multi-
-        /// monitor recording is a separate, not-yet-ported track - see docs/parity.md item 20's own
-        /// note); a spanning selection surfaces an honest error instead of silently recording just
-        /// one of the contributing monitors. Performs no clipboard/PNG/HDR I/O itself - packages
+        /// <summary>Why a spanning selection cannot record in <paramref name="format"/>, or null.</summary>
+        private string? SpanningRecordRefusal(RoeSnip.Core.Recording.RecordingFormat format) =>
+            _spanningVirtual is not null && format == RoeSnip.Core.Recording.RecordingFormat.Mp4
+                && !RoeSnip.Core.Recording.RecordingCapabilitiesRegistry.ForCurrentPlatform().Mp4AcrossMonitors
+                ? "MP4 across displays is not available on macOS yet. Record a GIF, or select a region on one display."
+                : null;
+
+        /// <summary>Record MP4/GIF (item 21). A spanning selection records as a spanning take (its
+        /// virtual-desktop rect rides on SpanningVirtualSelectionPx), except MP4 where the encoder
+        /// records one display (macOS). Performs no clipboard/PNG/HDR I/O itself - packages
         /// (Monitor, SelectionPx, Format) onto the OverlayResult and closes the overlay normally, same
         /// shape as SaveHdr's own "the actual write happens back in AppComposition" split. The actual
         /// RegionRecorder/encoder pipeline starts back in AppComposition.RunCaptureFlowAsync via the
         /// StartRecording hook.</summary>
         private void Record(RoeSnip.Core.Recording.RecordingFormat format)
         {
-            if (_spanningVirtual is not null)
+            if (SpanningRecordRefusal(format) is { } refusal)
             {
-                _notifier?.ShowError("Recording a multi-monitor selection is not supported yet - select a region on one monitor.");
+                _notifier?.ShowError(refusal);
+                return;
+            }
+
+            if (_spanningVirtual is { } spanRect && _spanningPrimaryWindow is { } primary)
+            {
+                SdrImage spanRendered;
+                try
+                {
+                    spanRendered = RenderSpanningSelection(spanRect);
+                }
+                catch (Exception ex)
+                {
+                    FileLog.Write($"RoeSnip: spanning-selection record render failed: {ex.Message}");
+                    return;
+                }
+                Finish(new OverlayResult(
+                    primary.Monitor, primary.SelectionPx ?? default, spanRendered, primary.Frame,
+                    CopyPerformed: false, SavedPngPath: null, SaveHdrRequested: false,
+                    SpanningVirtualSelectionPx: spanRect,
+                    RecordingRequested: new RecordingRequest(format)));
                 return;
             }
 
@@ -1862,9 +1888,9 @@ public static class OverlayController
         /// error instead of that method's own silent no-op).</summary>
         internal string? RecordForAutomation(RoeSnip.Core.Recording.RecordingFormat format)
         {
-            if (_spanningVirtual is not null)
+            if (SpanningRecordRefusal(format) is { } refusal)
             {
-                return "recording a multi-monitor selection is not supported yet";
+                return refusal;
             }
             if (_windows.All(w => w.SelectionPx is null))
             {

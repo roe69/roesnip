@@ -193,7 +193,9 @@ public static class AppComposition
     // Recording package isn't present in this build (mirrors every other optional hook here) - a
     // Record request against a null hook surfaces as an ordinary error balloon rather than a crash,
     // same as RunOverlay being null.
-    public static Action<MonitorInfo, RectPhysical, RoeSnip.Core.Recording.RecordingFormat, RoeSnipSettings, ITrayNotifier?>? StartRecording { get; set; }
+    // Args: the selection's origin monitor, every captured monitor, the selection relative to the
+    // first (it may extend onto the others: a spanning take), format, settings, notifier.
+    public static Action<MonitorInfo, IReadOnlyList<MonitorInfo>, RectPhysical, RoeSnip.Core.Recording.RecordingFormat, RoeSnipSettings, ITrayNotifier?>? StartRecording { get; set; }
 
     // Set by AppShell/ElevationManager.cs (item 15) via [ModuleInitializer]. Hidden CLI verbs used
     // only for the UAC round-trip when SettingsWindow's "Run as administrator" checkbox is toggled
@@ -671,7 +673,12 @@ public static class AppComposition
                 {
                     if (StartRecording is not null)
                     {
-                        StartRecording(result.Monitor, result.SelectionPx, rec.Format, settings, notifier);
+                        // A spanning selection travels as virtual-desktop pixels; the session keeps
+                        // it relative to the primary window's monitor.
+                        var selectionPx = result.SpanningVirtualSelectionPx is { } spanAbs
+                            ? RoeSnip.Core.Recording.MultiMonitorRecording.ToMonitorRelative(spanAbs, result.Monitor)
+                            : result.SelectionPx;
+                        StartRecording(result.Monitor, capturedMonitors, selectionPx, rec.Format, settings, notifier);
                         handedOffToRecording = true;
                     }
                     else

@@ -227,6 +227,30 @@ public sealed class WindowsRegionCaptureSource : IRegionCaptureSource
         }
     }
 
+    /// <summary>Spanning takes: WGC fires only on change, and copy #0 is read back only on the next
+    /// callback, so a static monitor would never show. Reads that first slot now (once per source,
+    /// the caller tracks the attempt). Port of the WPF RegionRecorder's method.</summary>
+    public bool TryFlushPendingInitialFrame()
+    {
+        lock (_gpuLock)
+        {
+            if (Volatile.Read(ref _disposed) != 0 || _copyCount != 1 || _stagingFormat is not { } format)
+            {
+                return false;
+            }
+            try
+            {
+                ReadRingSlot(0, format, _resources.D3dDevice.ImmediateContext);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                FileLog.Write($"RoeSnip: initial-frame flush failed (non-fatal): {ex.Message}");
+                return false;
+            }
+        }
+    }
+
     // Called from OnFrameArrived (WGC callback thread) and from Stop()'s drain (whichever thread
     // calls Stop) - both callers hold _gpuLock, so this needs no locking of its own. Maps
     // _stagingRing[slot], copies it into a fresh buffer, and enqueues it with that slot's own

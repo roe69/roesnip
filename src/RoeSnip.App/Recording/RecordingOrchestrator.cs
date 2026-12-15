@@ -33,8 +33,10 @@ public sealed class RecordingOrchestrator
     /// here (e.g. CaptureService/backend construction throwing) surfaces via the notifier and leaves
     /// no session behind, exactly like RecordingController.StartNew's own "throws on failure, nothing
     /// to clean up yet" contract.</summary>
+    /// <param name="selectionPx">Relative to <paramref name="monitor"/>'s origin; it may extend onto
+    /// any of <paramref name="monitors"/> (a spanning selection).</param>
     public static void Start(
-        MonitorInfo monitor, RectPhysical selectionPx, RecordingFormat format,
+        MonitorInfo monitor, IReadOnlyList<MonitorInfo> monitors, RectPhysical selectionPx, RecordingFormat format,
         RoeSnipSettings settings, ITrayNotifier? notifier)
     {
         if (s_active is not null)
@@ -49,7 +51,7 @@ public sealed class RecordingOrchestrator
         RecordingSession session;
         try
         {
-            session = RecordingController.StartNew(monitor, selectionPx, format, settings, notifier);
+            session = RecordingController.StartNew(monitor, selectionPx, format, settings, notifier, monitors);
         }
         catch (Exception ex)
         {
@@ -137,13 +139,22 @@ public sealed class RecordingOrchestrator
 
         if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
         {
-            _outline = new RegionOutline(session.Monitor, session.SelectionPx);
+            _outline = new RegionOutline(session.Monitor, session.Monitors, session.SelectionPx);
+            if (!session.CanLeaveMonitor)
+            {
+                _outline.ConfineTo(session.Monitor); // macOS MP4: the helper records one display
+            }
             _outline.RegionChanged += rect =>
             {
                 _session.UpdateSelection(rect);
-                _chrome.UpdateSelection(rect);
+                _chrome.UpdateSelection(_session.SelectionPx); // a handoff may have clamped it
             };
         }
+        _session.SelectionAdjusted += rect =>
+        {
+            _outline?.SyncExternalSelection(rect);
+            _chrome.UpdateSelection(rect);
+        };
 
         _elapsedTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         _elapsedTimer.Tick += (_, _) => _chrome.SetElapsed(_session.Elapsed, cap: null);

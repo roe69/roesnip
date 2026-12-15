@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using Avalonia;
@@ -9,6 +10,7 @@ using Avalonia.Threading;
 using RoeSnip.App.Overlay;
 using RoeSnip.Core.Capture;
 using RoeSnip.Core.Overlay;
+using RoeSnip.Core.Recording;
 
 namespace RoeSnip.App.Recording;
 
@@ -39,9 +41,11 @@ public sealed class RegionOutline : Window
 
     private enum DragKind { None, Move, Left, Right, Top, Bottom, TopLeft, TopRight, BottomLeft, BottomRight }
 
-    private readonly MonitorInfo _monitor;
+    private readonly MonitorInfo _monitor; // coordinate origin of _selectionPx (RecordingSession.Monitor)
+    private readonly IReadOnlyList<MonitorInfo> _monitors;
+    private RectPhysical _bounds; // where the region may go, _monitor-relative: every monitor's bounding box, or one monitor (ConfineTo)
     private readonly int _bandPx; // grab band and frame room, physical pixels (Core SelectionFrame.BandPx)
-    private RectPhysical _selectionPx; // monitor-relative physical pixels - same convention as RecordingSession's own field
+    private RectPhysical _selectionPx; // _monitor-relative physical pixels - same convention as RecordingSession's own field
     private readonly OutlineElement _element;
 
     private bool _allowResize = true;
@@ -60,9 +64,11 @@ public sealed class RegionOutline : Window
     /// new MONITOR-RELATIVE selection (RecordingSession's own convention - see its field doc).</summary>
     public event Action<RectPhysical>? RegionChanged;
 
-    public RegionOutline(MonitorInfo monitor, RectPhysical selectionPx)
+    public RegionOutline(MonitorInfo monitor, IReadOnlyList<MonitorInfo> monitors, RectPhysical selectionPx)
     {
         _monitor = monitor;
+        _monitors = monitors.Count > 0 ? monitors : new[] { monitor };
+        _bounds = MultiMonitorRecording.ToMonitorRelative(MultiMonitorRecording.UnionBounds(_monitors), monitor);
         _selectionPx = selectionPx;
         _bandPx = SelectionFrame.BandPx(Math.Max(1.0, Math.Max(monitor.Scale, monitor.DpiX / 96.0)));
 
@@ -268,10 +274,12 @@ public sealed class RegionOutline : Window
 
     private void MoveWindowToSelection()
     {
-        double scale = _monitor.DpiX / 96.0;
+        // DIP size on the monitor holding most of the region (the window takes that one's scale).
+        var b = _monitor.BoundsPx;
+        var abs = RectPhysical.FromSize(b.Left + _selectionPx.Left, b.Top + _selectionPx.Top, _selectionPx.Width, _selectionPx.Height);
+        double scale = (MultiMonitorRecording.FindOwningMonitor(abs, _monitors) ?? _monitor).DpiX / 96.0;
         int outerW = _selectionPx.Width + _bandPx * 2;
         int outerH = _selectionPx.Height + _bandPx * 2;
-        var b = _monitor.BoundsPx;
         Position = new PixelPoint(b.Left + _selectionPx.Left - _bandPx, b.Top + _selectionPx.Top - _bandPx);
         Width = outerW / scale;
         Height = outerH / scale;
@@ -400,14 +408,12 @@ public sealed class RegionOutline : Window
 
     /// <summary>Computes the new selection for a drag of <paramref name="kind"/> by (dx,dy) from the
     /// selection captured at drag start. Moves translate; resizes move the grabbed edge(s) while the
-    /// opposite edge stays put. Clamped to THIS monitor's own bounds (single-monitor recording in
-    /// this port; the WPF reference clamps to the union of every monitor and hands the recorder
-    /// over), kept at/above the minimum, and forced to even width/height (the H.264/GIF encoders
-    /// need even dimensions).</summary>
+    /// opposite edge stays put. Clamped to <see cref="_bounds"/> (every monitor's bounding box, as in
+    /// the WPF reference - the session hands the take over or spans), kept at/above the minimum, and
+    /// forced to even width/height (the H.264/GIF encoders need even dimensions).</summary>
     private RectPhysical ApplyDrag(DragKind kind, RectPhysical s, int dx, int dy)
     {
-        var mb = _monitor.BoundsPx;
-        var u = new RectPhysical(0, 0, mb.Width, mb.Height); // monitor-relative bounds, matching _selectionPx's own convention
+        var u = _bounds;
 
         if (kind == DragKind.Move)
         {
@@ -441,8 +447,7 @@ public sealed class RegionOutline : Window
     public void SetSelectionForAutomation(RectPhysical monitorRelativeRect)
     {
         var r = monitorRelativeRect.Normalized();
-        var mb = _monitor.BoundsPx;
-        var u = new RectPhysical(0, 0, mb.Width, mb.Height);
+        var u = _bounds;
         int w = _allowResize ? Math.Max(MinSizePx, r.Width & ~1) : _selectionPx.Width;
         int h = _allowResize ? Math.Max(MinSizePx, r.Height & ~1) : _selectionPx.Height;
         int left = Math.Clamp(r.Left, u.Left, Math.Max(u.Left, u.Right - w));
@@ -454,6 +459,30 @@ public sealed class RegionOutline : Window
         _element.InvalidateVisual();
         MoveWindowToSelection();
         RegionChanged?.Invoke(next);
+    }
+
+    /// <summary>Keeps the region on one monitor (an MP4 take whose encoder records one display).</summary>
+    public void ConfineTo(MonitorInfo monitor) => _bounds = MultiMonitorRecording.ToMonitorRelative(monitor.BoundsPx, _monitor);
+
+    /// <summary>The session moved the region itself (a handoff clamps it onto the new monitor):
+    /// follow it without raising <see cref="RegionChanged"/>. A drag in progress continues from it.</summary>
+    public void SyncExternalSelection(RectPhysical selectionPx)
+    {
+        if (selectionPx == _selectionPx)
+        {
+            return;
+        }
+        if (_drag != DragKind.None)
+        {
+            // Rebase the drag so the next pointer move does not jump back across the seam.
+            _dragStartSel = RectPhysical.FromSize(
+                _dragStartSel.Left + selectionPx.Left - _selectionPx.Left, _dragStartSel.Top + selectionPx.Top - _selectionPx.Top,
+                _dragStartSel.Width, _dragStartSel.Height);
+        }
+        _selectionPx = selectionPx;
+        _element.Selection = selectionPx;
+        _element.InvalidateVisual();
+        MoveWindowToSelection();
     }
 
     public void CloseOutline()
