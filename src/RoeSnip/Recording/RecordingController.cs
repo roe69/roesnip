@@ -2107,6 +2107,7 @@ internal sealed class RecordingSession
         RegionRecorder recorderRef = _recorder!;
         var reader = recorderRef.Frames;
         int framesWritten = 0;
+        var pacing = new RoeSnip.Core.Recording.RecordingPacingStats(_targetFps);
         // Epoch is the FIRST frame actually dequeued here, not an independent Stopwatch sample taken
         // on this thread's own first line. RegionRecorder.Start() (and thus frame production) begins
         // before this thread is even created/scheduled/JITed, so a Stopwatch.GetTimestamp() sampled
@@ -2213,11 +2214,13 @@ internal sealed class RecordingSession
                         CapturedFrame? prevRaw = _format == RecordingFormat.Gif ? prevGifRaw : prevMp4Raw;
                         if (prevRaw is not null && RawFramesEqual(prevRaw, frame))
                         {
+                            pacing.Duplicate();
                             continue; // crop unchanged (monitor was dirty elsewhere) - skip pre-tone-map
                         }
 
                         epochTicks ??= effectiveTicks;
                         framesWritten++;
+                        long media100ns = (long)((effectiveTicks - epochTicks.Value) / freq * 10_000_000.0);
 
                         if (_format == RecordingFormat.Mp4)
                         {
@@ -2226,8 +2229,8 @@ internal sealed class RecordingSession
                             int mp4Len = frame.Width * 4 * frame.Height;
                             if (mp4Tonemap is null || mp4Tonemap.Length != mp4Len) mp4Tonemap = new byte[mp4Len];
                             var sdr = SdrImage.FromCapturedFrame(frame, _fixedToneMapOpts, mp4Tonemap);
-                            long timestamp100ns = (long)((effectiveTicks - epochTicks.Value) / freq * 10_000_000.0);
-                            _mp4Encoder!.WriteFrame(sdr, timestamp100ns);
+                            _mp4Encoder!.WriteFrame(sdr, media100ns);
+                            pacing.Emit(media100ns);
 
                             // Same raw-skip baseline discipline as the GIF branch below: keep THIS
                             // frame (not a copy) as next iteration's comparison target instead of
@@ -2265,6 +2268,11 @@ internal sealed class RecordingSession
                             if (_gifEncoder!.AddFrame(encodeSource, effectiveTicks))
                             {
                                 gifUseA = !gifUseA; // harmless housekeeping only - see the comment above
+                                pacing.Emit(media100ns);
+                            }
+                            else
+                            {
+                                pacing.Duplicate(); // within the GIF tolerance of the shown frame
                             }
                             prevGifRaw?.Dispose();
                             prevGifRaw = frame; // becomes the raw-skip baseline for the next frame
@@ -2294,6 +2302,7 @@ internal sealed class RecordingSession
         finally
         {
             FileLog.Write($"RoeSnip: encoder loop exiting, {framesWritten} frame(s) processed");
+            FileLog.Write("RoeSnip: " + pacing.Summary());
             prevGifRaw?.Dispose();
             prevMp4Raw?.Dispose();
             if (_format == RecordingFormat.Mp4)
@@ -2401,8 +2410,10 @@ internal sealed class RecordingSession
         bool[] initialFlushAttempted = new bool[recorders.Length];
         byte[]? gifScaledScratch = null;
         int framesWritten = 0;
+        var pacing = new RoeSnip.Core.Recording.RecordingPacingStats(_targetFps);
         long? epochTicks = null;
         long nextDueTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        long lastEffectiveTicks = long.MinValue;
 
         try
         {
@@ -2466,6 +2477,7 @@ internal sealed class RecordingSession
 
                 bool anyComposited = false;
                 bool allCompleted = true;
+                long newestTicks = 0; // newest present stamp among the composited crops
                 for (int i = 0; i < recorders.Length; i++)
                 {
                     var reader = recorders[i].Frames;
@@ -2475,10 +2487,12 @@ internal sealed class RecordingSession
                     // definition once a newer one exists (plan sec 1's own "drain that monitor's channel
                     // with TryRead in a loop, keeping only the LAST" instruction).
                     CapturedFrame? latest = null;
+                    long latestTicks = 0;
                     while (reader.TryRead(out var queued))
                     {
                         latest?.Dispose();
                         latest = queued.Frame;
+                        latestTicks = queued.TimestampTicks;
                     }
                     if (latest is null)
                     {
@@ -2495,6 +2509,7 @@ internal sealed class RecordingSession
                                 {
                                     latest?.Dispose();
                                     latest = queued.Frame;
+                                    latestTicks = queued.TimestampTicks;
                                 }
                             }
                         }
@@ -2509,10 +2524,12 @@ internal sealed class RecordingSession
                     {
                         if (prevRaw[i] is { } prev && RawFramesEqual(prev, latest))
                         {
+                            pacing.Duplicate();
                             continue; // this monitor's own crop is byte-identical to last tick - skip its tone-map (plan sec 5)
                         }
                         SpanningCanvasCompositor.CompositeSlot(canvas, canvasWidth, canvasHeight, slots[i], latest, ref scratch[i]);
                         anyComposited = true;
+                        newestTicks = Math.Max(newestTicks, latestTicks);
                         prevRaw[i]?.Dispose();
                         prevRaw[i] = latest;
                         keptAsBaseline = true;
@@ -2528,18 +2545,23 @@ internal sealed class RecordingSession
 
                 if (anyComposited)
                 {
-                    // Timestamped by the TICK's own schedule, not any one monitor's raw capture time
-                    // - the whole point of fixed-cadence compositing is decoupling the composed
-                    // frame's timing from N independently-jittering WGC delivery streams (plan sec 1).
+                    // Stamped with the newest composited crop's present time (each recorder stamps
+                    // its frames with the WGC present time), not the tick: the tick and the
+                    // recorders' schedules beat, so a tick time would misplace content by up to an
+                    // interval. Kept strictly increasing and never past now.
+                    long frameTicks = newestTicks > 0 && newestTicks <= now ? newestTicks : now;
                     long paused = Volatile.Read(ref _pausedTicks);
-                    long effectiveTicks = now - paused;
+                    long effectiveTicks = frameTicks - paused;
+                    if (lastEffectiveTicks != long.MinValue) effectiveTicks = Math.Max(effectiveTicks, lastEffectiveTicks + 1);
+                    lastEffectiveTicks = effectiveTicks;
                     epochTicks ??= effectiveTicks;
                     framesWritten++;
+                    long media100ns = (long)((effectiveTicks - epochTicks.Value) / freq * 10_000_000.0);
 
                     if (_format == RecordingFormat.Mp4)
                     {
-                        long timestamp100ns = (long)((effectiveTicks - epochTicks.Value) / freq * 10_000_000.0);
-                        _mp4Encoder!.WriteFrame(new SdrImage(canvasWidth, canvasHeight, canvas), timestamp100ns);
+                        _mp4Encoder!.WriteFrame(new SdrImage(canvasWidth, canvasHeight, canvas), media100ns);
+                        pacing.Emit(media100ns);
                     }
                     else
                     {
@@ -2554,7 +2576,8 @@ internal sealed class RecordingSession
                         {
                             encodeSource = new SdrImage(canvasWidth, canvasHeight, canvas);
                         }
-                        _gifEncoder!.AddFrame(encodeSource, effectiveTicks);
+                        if (_gifEncoder!.AddFrame(encodeSource, effectiveTicks)) pacing.Emit(media100ns);
+                        else pacing.Duplicate();
                     }
                 }
 
@@ -2590,6 +2613,7 @@ internal sealed class RecordingSession
         finally
         {
             FileLog.Write($"RoeSnip: spanning encoder loop exiting, {framesWritten} frame(s) processed");
+            FileLog.Write("RoeSnip: " + pacing.Summary());
             foreach (var f in prevRaw)
             {
                 f?.Dispose();

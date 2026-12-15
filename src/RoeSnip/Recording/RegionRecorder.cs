@@ -66,7 +66,6 @@ internal sealed class RegionRecorder : IDisposable
     private readonly int _regionHeight;
     private long _originPacked;                                 // (left << 32) | (uint)top - Volatile-accessed, see SetOrigin
     private readonly int _targetFps;
-    private readonly long _minIntervalTicks;
     private readonly object _gpuLock = new();                  // serializes THIS recorder's own ImmediateContext use only
     private readonly Channel<QueuedFrame> _queue;
 
@@ -79,15 +78,14 @@ internal sealed class RegionRecorder : IDisposable
     // stops the recording rather than reconfiguring it, see RecordingSession's own handler).
     private const int StagingRingSize = 3;
     private readonly ID3D11Texture2D?[] _stagingRing = new ID3D11Texture2D?[StagingRingSize];
-    // QPC "now" captured at the moment each slot's CopySubresourceRegion was ISSUED (same value
-    // the old single-texture code stamped a QueuedFrame with immediately after its Map) - carried
-    // alongside the slot so the frame this ring eventually emits keeps its true CAPTURE timestamp,
-    // not the (up to one callback later) time it was actually read back.
+    // Present-time stamp (PresentedFrameSchedule) of the frame each slot's CopySubresourceRegion was
+    // issued for - carried alongside the slot so the frame this ring eventually emits keeps the time
+    // its content was on screen, not the (up to one callback later) time it was read back.
     private readonly long[] _stagingTimestamps = new long[StagingRingSize];
     private Format? _stagingFormat;                             // set once, when the ring textures are first created
     private int _ringWriteIndex;                                // next slot CopySubresourceRegion writes into
     private long _copyCount;                                    // total copies issued this session; copy #0 has no prior slot to read (see OnFrameArrived)
-    private long _nextDueTimestamp;                            // Stopwatch ticks - schedule-based throttle, see OnFrameArrived
+    private RoeSnip.Core.Recording.PresentedFrameSchedule _schedule; // guarded by _gpuLock, see OnFrameArrived
     private int _disposed;
 
     /// <summary>Set/cleared by RecordingSession.Pause()/Resume() on the UI thread. While true,
@@ -110,7 +108,7 @@ internal sealed class RegionRecorder : IDisposable
         _regionHeight = selectionPx.Height;
         _originPacked = Pack(selectionPx.Left, selectionPx.Top);
         _targetFps = targetFps;
-        _minIntervalTicks = System.Diagnostics.Stopwatch.Frequency / targetFps;
+        _schedule = new RoeSnip.Core.Recording.PresentedFrameSchedule(targetFps, System.Diagnostics.Stopwatch.Frequency);
         _queue = Channel.CreateBounded<QueuedFrame>(new BoundedChannelOptions(3)
         {
             FullMode = BoundedChannelFullMode.DropOldest, // never block the WGC callback thread
@@ -175,6 +173,7 @@ internal sealed class RegionRecorder : IDisposable
 
             if (Paused)
             {
+                _schedule.Restart();
                 return; // paused take - no GPU readback, no frame enters the queue
             }
 
@@ -184,19 +183,17 @@ internal sealed class RegionRecorder : IDisposable
                 return;
             }
 
-            // Schedule-based throttle, NOT a since-last-forward gate: WGC delivers on the monitor's
-            // refresh cadence (16.7ms at 60Hz), and requiring a full _minIntervalTicks since the
-            // LAST forwarded frame beats against that cadence - a 50fps target then skips every
-            // other 60Hz frame and records 30fps. Advancing a due-time by the interval per forward
-            // (clamped so a quiet stretch can't bank an unbounded burst) hits the target rate on
-            // average regardless of the source cadence.
+            // Schedule-based throttle, NOT a since-last-forward gate (that beats against WGC's 60 Hz
+            // and records 30 fps), on the frame's own QPC present time (SystemRelativeTime) rather
+            // than the callback time: the stamp is when the content was on screen, so callback
+            // jitter does not make motion judder. See RoeSnip.Core.Recording.PresentedFrameSchedule.
             long now = System.Diagnostics.Stopwatch.GetTimestamp();
-            long due = _nextDueTimestamp;
-            if (now < due)
+            long presented = (long)(frame.SystemRelativeTime.Ticks * (System.Diagnostics.Stopwatch.Frequency / 1e7));
+            if (!_schedule.IsDue(presented, now))
             {
                 return; // throttled - frame.Dispose() via the using above, no GPU work done
             }
-            _nextDueTimestamp = Math.Max(due + _minIntervalTicks, now - _minIntervalTicks);
+            long stamp = _schedule.Accept(presented, now);
 
             try
             {
@@ -226,7 +223,7 @@ internal sealed class RegionRecorder : IDisposable
                 // doc comment for why that's the whole point of this ring).
                 int writeSlot = _ringWriteIndex;
                 context.CopySubresourceRegion(_stagingRing[writeSlot], 0, 0, 0, 0, surfaceTexture, 0, box);
-                _stagingTimestamps[writeSlot] = now;
+                _stagingTimestamps[writeSlot] = stamp;
                 long thisCopyIndex = _copyCount++;
                 _ringWriteIndex = (writeSlot + 1) % StagingRingSize;
 
