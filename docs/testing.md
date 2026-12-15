@@ -735,6 +735,11 @@ Live, same wire shape as the WPF app's own protocol section above (`mode` become
   new overlay: `setup` -> BeginCapture, `capturing` -> StopCaptureToReview, `reviewing` -> Save. This is
   the actual, most-representative way to E2E the PrtScr contract via the automation pipe (rather than
   the `chrome` command, which drives the same handlers but not through TriggerCapture's own dispatch).
+- **Linux GStreamer stack**: a dev publish has no `gst/`; build it with `sh helpers/gstreamer/build.sh
+  <out>` (Ubuntu 24.04 container, deps in the script header) and copy `<out>/gst` next to the
+  `RoeSnip` executable. `ROESNIP_GST_STACK=bundled` (or `system`) on the resident overrides the
+  choice. Log: `GStreamer initialised, stack bundled (...)` at the first gst use, then
+  `MP4 encoder openh264enc ..., audio voaacenc, GStreamer bundled stack` per take.
 
 ### Worked example
 

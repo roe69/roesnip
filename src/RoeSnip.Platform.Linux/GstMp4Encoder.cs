@@ -109,7 +109,8 @@ public sealed unsafe class GstMp4Encoder : IVideoEncoder
         }
 
         FileLog.Write($"RoeSnip: MP4 encoder {video.Element} {w}x{h} {fps}fps {bitrate / 1000} kbps" +
-            (audio is not null ? $", audio {audio.Element}" : ", no audio"));
+            (audio is not null ? $", audio {audio.Element}" : ", no audio") +
+            $", GStreamer {(GstStack.IsBundled ? "bundled" : "system")} stack");
         return new GstMp4Encoder(pipeline, vsrc, asrc, bus, width, height, w, h, fps);
     }
 
@@ -316,6 +317,9 @@ file static class ModuleInit
 #pragma warning restore CA2255
     internal static void Init()
     {
+        // GstStack calls setenv: do it here, early in Program.Main, before Avalonia and capture threads exist.
+        if (OperatingSystem.IsLinux()) GstStack.Select();
+
         Mp4VideoEncoderRegistry.Register(
             () => OperatingSystem.IsLinux(),
             (path, width, height, fps, withAudio, preset) => GstMp4Encoder.Create(path, width, height, fps, withAudio, preset));
