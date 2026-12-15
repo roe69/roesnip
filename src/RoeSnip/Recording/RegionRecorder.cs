@@ -189,6 +189,7 @@ internal sealed class RegionRecorder : IDisposable
             // jitter does not make motion judder. See RoeSnip.Core.Recording.PresentedFrameSchedule.
             long now = System.Diagnostics.Stopwatch.GetTimestamp();
             long presented = (long)(frame.SystemRelativeTime.Ticks * (System.Diagnostics.Stopwatch.Frequency / 1e7));
+            _schedule.Observe(presented, now); // WGC calls back once per presented frame
             if (!_schedule.IsDue(presented, now))
             {
                 return; // throttled - frame.Dispose() via the using above, no GPU work done
@@ -326,7 +327,7 @@ internal sealed class RegionRecorder : IDisposable
             // buffer; Monitor is only ever consulted for its photometric fields
             // (SdrWhiteNits/MaxLuminanceNits) by the tone-mapper.
             var cropped = new CapturedFrame(frameFormat, w, h, stride, pixels, _monitor, pooledBuffer: true);
-            if (!_queue.Writer.TryWrite(new QueuedFrame(cropped, _stagingTimestamps[slot])))
+            if (!_queue.Writer.TryWrite(new QueuedFrame(cropped, _stagingTimestamps[slot], _schedule.Pacing)))
             {
                 cropped.Dispose(); // writer already completed (Stop() raced us) - drop it
             }
@@ -411,4 +412,5 @@ internal sealed class RegionRecorder : IDisposable
     }
 }
 
-internal readonly record struct QueuedFrame(CapturedFrame Frame, long TimestampTicks);
+internal readonly record struct QueuedFrame(CapturedFrame Frame, long TimestampTicks,
+    RoeSnip.Core.Recording.SourcePacing Source = default);

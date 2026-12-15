@@ -2199,6 +2199,7 @@ internal sealed class RecordingSession
                 while (reader.TryRead(out var queued))
                 {
                     var frame = queued.Frame;
+                    pacing.Source(queued.Source);
                     bool frameKeptAsRawBaseline = false;
                     try
                     {
@@ -2493,6 +2494,7 @@ internal sealed class RecordingSession
                         latest?.Dispose();
                         latest = queued.Frame;
                         latestTicks = queued.TimestampTicks;
+                        pacing.Source(queued.Source); // the last monitor read wins the log line
                     }
                     if (latest is null)
                     {
