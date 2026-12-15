@@ -522,6 +522,34 @@ RoeSnip.exe --auto "{\"cmd\":\"select\",\"x\":100,\"y\":-1300,\"w\":800,\"h\":60
 :: w/h echoed back unchanged (size-locked); stderr logs "recording handed off DISPLAY3 -> DISPLAY1 ..."
 ```
 
+The new app (Avalonia, every OS) does the same: a selection over several monitors records as a
+spanning take, a single-monitor take dragged onto another monitor is handed over, and `record` /
+`select` / `state` keep the wire shape above (`state.selection` is the virtual-desktop rect).
+macOS MP4 is the exception: `record` with `"format":"mp4"` on a spanning selection answers
+`MP4 across displays is not available on macOS yet...`, and an MP4 take stays on its display.
+
+Linux check in the isolated rig (two monitors side by side; `start` prints their layout):
+
+```
+tools/roesnip/isolated_gnome.sh start --monitors 1920x1080@60,1920x1080@60
+tools/roesnip/isolated_gnome.sh spawn roesnip <build>/RoeSnip --automation
+tools/roesnip/isolated_gnome.sh run <build>/RoeSnip --auto trigger
+tools/roesnip/isolated_gnome.sh consent
+tools/roesnip/isolated_gnome.sh run <build>/RoeSnip --auto '{"cmd":"select","x":1600,"y":300,"w":640,"h":360}'
+tools/roesnip/isolated_gnome.sh run <build>/RoeSnip --auto '{"cmd":"record","format":"gif"}'
+tools/roesnip/isolated_gnome.sh run <build>/RoeSnip --auto '{"cmd":"chrome","action":"start"}'
+tools/roesnip/isolated_gnome.sh run <build>/RoeSnip --auto '{"cmd":"chrome","action":"stop"}'
+tools/roesnip/isolated_gnome.sh run <build>/RoeSnip --auto '{"cmd":"chrome","action":"save","path":"/tmp/span.gif"}'
+```
+
+The log (`<rig>/config/roesnip-app/roesnip.log`) must show `recording capture started (Gif, 640x360,
+..., 2 monitor(s) [spanning])`, one `recording from the snapshot screencast, node N` per monitor and
+`spanning encoder loop exiting`; the GIF is 640x360 with both monitors' content. Handoff: select a
+rect on the first monitor, `record`, `chrome start`, then `select` the same size wholly on the
+second monitor - the log says `recording handed off A -> B`. A `select` that keeps both monitors
+but moves the seam logs `spanning recording topology rebuilt` 150 ms later. X11 cursor (XFixes) is
+not covered by the Wayland rig; on an X11 session the take logs `recording cursor from XFixes M.N`.
+
 Given the same-machine automation reliability caveat documented in the cross-monitor SELECTION
 section above (a synthetic Escape occasionally reaching `SessionKeyboardHook` mid-`InvokeOnUi`), a
 live E2E run on a busy dev box should retry a `select`/`chrome` call that comes back `ok:false`

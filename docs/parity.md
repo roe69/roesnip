@@ -971,7 +971,8 @@ existing WPF test suite is the proof.
       resident WPF or Avalonia instances, and none were running before or after).
       Deliberate scope reductions from a literal WPF port, all documented on the relevant class's own
       doc comment: (1) spanning/multi-monitor recording is NOT ported here - single-RegionRecorder
-      takes only, matching item 09's own precedent that spanning recording is a separate work track;
+      takes only, matching item 09's own precedent that spanning recording is a separate work track
+      (ported since: item 44);
       (2) the Windows ring's raw readback buffers are plain `new byte[]`, not an ArrayPool rental -
       Core's CapturedFrame has no pooled-buffer-return-on-Dispose contract anywhere in this port
       (WgcCapturer's own one-shot Capture() already follows the same plain-allocation convention), so
@@ -1055,7 +1056,8 @@ existing WPF test suite is the proof.
       OverlaySession.Record (packages Monitor/SelectionPx/RenderSelectionWithAnnotations onto a new
       OverlayResult.RecordingRequested field and Finish()es the overlay exactly like Copy/Save/
       SaveHdr, WITH a spanning-selection guard - "select a region on one monitor" - since spanning
-      recording is a separate, not-yet-ported track per item 20's own note) plus RecordForAutomation.
+      recording is a separate, not-yet-ported track per item 20's own note; lifted by item 44) plus
+      RecordForAutomation.
       Program.cs's OverlayResult gained RecordingRequested (a new optional trailing field, existing
       positional constructors unaffected) and AppComposition gained the StartRecording hook, set by
       RecordingOrchestrator.Init via [ModuleInitializer] exactly like OverlayController.Init sets
@@ -1081,7 +1083,8 @@ existing WPF test suite is the proof.
       SpanningCanvasCompositor was NOT ported - recording itself is single-monitor-only in this port
       per item 20's own scope note (spanning recording is a separate, not-yet-landed track for BOTH
       apps' history), so there is nothing for a spanning selection to composite; Record on a spanning
-      selection surfaces an honest error instead of silently recording one monitor. (2) Save dialog: DONE
+      selection surfaces an honest error instead of silently recording one monitor (ported since:
+      item 44). (2) Save dialog: DONE
       (2026-11-23). Reviewing Save, PrtScr-in-Reviewing and the prompt's Save / Save as... open
       Avalonia's StorageProvider save picker on the chrome window (Win32 dialog, xdg FileChooser
       portal on Linux, NSSavePanel on macOS) with WPF PickSavePath's values: Settings' save folder,
@@ -1964,7 +1967,8 @@ because a correct implementation needs live hardware this repo cannot exercise.
   (`Platform.MacOS/MacRecording.cs`): the region source opens the take, the audio factory records
   the toggles, the MP4 factory starts the recording, FinishAsync finalizes. A denied or
   undecided microphone records the take without it and logs why. GIF takes crop the stream
-  frame in the helper (no cursor). Captures and recordings exclude RoeSnip's own windows.
+  frame in the helper (cursor drawn in since item 44). Captures and recordings exclude RoeSnip's
+  own windows.
 - [ ] 30-toast-at-cursor (code landed, live check outstanding): toasts open 16 DIP down-right of
   the cursor, flipped left/up to stay inside the cursor monitor's work area
   (`Core/Notifications/ToastPlacement.cs`, ToastPlacementTests). WPF: ShareResultWindow via
@@ -2175,3 +2179,38 @@ because a correct implementation needs live hardware this repo cannot exercise.
   arrows (unchanged), so they need the overlay to hold focus there. Avalonia's ColorView is a
   separate NuGet package, hence the in-repo picker. WPF warnings use the error border, as the
   other app's do.
+- [ ] 44-recording-across-monitors-and-cursor (code landed, not built or run on any OS): the last
+  recording gaps of a read-only audit. "had" = already behaved that way before this item.
+  | Gap | WPF | Avalonia Windows | Linux | macOS |
+  |---|---|---|---|---|
+  | Record a selection over several monitors | had | added | added (Wayland: one screencast node per monitor; X11: one polled source per monitor) | GIF added; MP4 refused with "MP4 across displays is not available on macOS yet" |
+  | Drag a live single-monitor take onto another monitor (handoff) | had | added | added | GIF added; an MP4 take stays on its display |
+  | Region left straddling monitors in Setup records as a spanning take | had | added | added | GIF added |
+  | Cursor drawn into recordings | had | had | Wayland had; X11 added (XFixesGetCursorImage) | MP4 had; GIF added (helper op 11) |
+  Spanning takes: Core `Recording/SpanningCanvasCompositor.cs` (port of the WPF one: per-monitor
+  fixed tone map, seam not blended, gap pixels opaque black and repainted when the slots move, slot
+  scratch reused, slide-in-place vs rebuild) with `SpanningCanvasCompositorTests`;
+  `RecordingSession.EncoderLoopSpanning` ticks at 1/fps like WPF, drains each source to its newest
+  frame and stamps the canvas with the newest contributing crop's presented time
+  (`SpanningCanvasCompositor.StampFor`); every source keeps its own presentation clock and cadence
+  lock. A drag that keeps the monitor set and crop sizes slides the sources; anything else rebuilds
+  them 150 ms after the drag settles. Windows sources gained `TryFlushPendingInitialFrame` (a
+  static monitor's first WGC frame). The session keeps the selection relative to the monitor it
+  was drawn on (`RecordingSession.Monitor`) and moves the take with `HandoffToMonitor`; the
+  outline clamps to every monitor's bounding box (`RegionOutline.ConfineTo` for macOS MP4) and the
+  chrome sits on the monitor holding most of the selection, never over it on Linux. Automation
+  `record` on a spanning selection works with the WPF wire shape (`state.selection` is the
+  virtual-desktop rect). Logs: `recording capture started (..., N monitor(s) [spanning])`,
+  `recording handed off A -> B`, `spanning recording topology rebuilt`, `spanning encoder loop
+  exiting`, X11 `recording cursor from XFixes M.N`.
+  macOS MP4 across displays needs the helper to record a canvas, not one SCStream: one SCStream per
+  intersected display (each `sourceRect` = that display's crop, cursor on), their CMSampleBuffers
+  composited per output tick into one CVPixelBuffer at canvas offsets (newest buffer per display,
+  gaps black, the newest contributing buffer's PTS) and appended to the existing AVAssetWriter
+  input; `startRecord` would take a display list with per-display crop and canvas offset, and
+  `setOrigin` would need the same rebuild rule as the app (restart streams when a crop size
+  changes). A mid-take handoff is the same request with one display. macOS GIF cursor: helper op
+  11 returns the pointer (CGEvent location -> display pixels) and `NSCursor.currentSystem`'s image
+  at the display scale, sent only when its hash changes; the snapshot streams stay cursor-free for
+  stills. Not run on a Mac: whether `currentSystem` returns other apps' cursors (I-beam, resize)
+  without extra permission is unverified.
