@@ -456,6 +456,31 @@ public class AutomationProtocolTests
         Assert.Equal(valid, AutomationProtocol.ValidateArgs("toast", request) is null);
     }
 
+    // Same wire shape as the WPF app's key command.
+    [Theory]
+    [InlineData("{\"cmd\":\"key\",\"key\":\"A\",\"ctrl\":true}", true)]
+    [InlineData("{\"cmd\":\"key\",\"key\":\"LeftShift\",\"up\":true}", true)]
+    [InlineData("{\"cmd\":\"key\",\"key\":\"Left\",\"shift\":false,\"alt\":false,\"meta\":false}", true)]
+    [InlineData("{\"cmd\":\"key\"}", false)]
+    [InlineData("{\"cmd\":\"key\",\"key\":\" \"}", false)]
+    [InlineData("{\"cmd\":\"key\",\"key\":\"A\",\"ctrl\":\"yes\"}", false)]
+    public void ValidateArgs_Key(string json, bool valid)
+    {
+        var request = AutomationProtocol.TryParseRequest(json, out _)!;
+        Assert.Equal(valid, AutomationProtocol.ValidateArgs("key", request) is null);
+    }
+
+    [Fact]
+    public void SerializeKeyResult_AddsHandledAndCursorToTheState()
+    {
+        var state = new AutomationProtocol.StateSnapshot(
+            "overlay", null, null, null, null, null, null, new List<AutomationProtocol.MonitorDto>());
+        string json = AutomationProtocol.SerializeKeyResult(true, "Hand", state);
+        Assert.Contains("\"mode\":\"overlay\"", json);
+        Assert.Contains("\"handled\":true", json);
+        Assert.Contains("\"cursor\":\"Hand\"", json);
+    }
+
     [Fact]
     public void ValidateArgs_Tray_RejectsAnUnknownAction()
     {
@@ -553,7 +578,7 @@ public class AutomationProtocolTests
             new[]
             {
                 "state", "trigger", "select", "record", "preset", "fps", "chrome", "escape", "screenshot",
-                "confirm", "settings", "lastcapture", "tray", "zoom", "toast",
+                "confirm", "settings", "lastcapture", "tray", "zoom", "toast", "key",
             },
             AutomationProtocol.KnownCommands);
     }

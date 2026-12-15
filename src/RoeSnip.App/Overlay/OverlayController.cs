@@ -81,6 +81,10 @@ public static class OverlayController
 
     internal static Task<string>? BenchForAutomation(int ms) => s_activeSession?.BenchForAutomation(ms);
 
+    /// <summary>`key` automation command: feeds one key to the active overlay window's handlers.</summary>
+    internal static (bool Handled, string Cursor)? KeyForAutomation(Avalonia.Input.Key key, Avalonia.Input.KeyModifiers modifiers, bool up) =>
+        s_activeSession?.KeyForAutomation(key, modifiers, up);
+
     internal static string? CancelForAutomation()
     {
         var session = s_activeSession;
@@ -575,6 +579,9 @@ public static class OverlayController
             bool applied = _pointerHook is IPointerScaleStatus status && Math.Abs(status.AppliedFactor - scale) < 1e-3;
             return (w.LoupeRadius, scale, applied);
         }
+
+        internal (bool Handled, string Cursor)? KeyForAutomation(Avalonia.Input.Key key, Avalonia.Input.KeyModifiers modifiers, bool up) =>
+            _activeWindow?.ProcessKeyForAutomation(key, modifiers, up);
 
         internal string? SetZoomForAutomation(int radius)
         {

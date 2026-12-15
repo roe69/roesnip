@@ -377,6 +377,7 @@ public partial class OverlayWindow : Window
         AddHandler(PointerReleasedEvent, OnPreviewPointerReleased, RoutingStrategies.Tunnel);
         AddHandler(PointerWheelChangedEvent, OnPreviewPointerWheelChanged, RoutingStrategies.Tunnel);
         AddHandler(KeyDownEvent, OnPreviewKeyDown, RoutingStrategies.Tunnel);
+        AddHandler(KeyUpEvent, OnPreviewKeyUp, RoutingStrategies.Tunnel);
         PointerEntered += OnPointerEnteredWindow;
         // The loupe belongs to the monitor under the pointer: never leave it frozen on another one.
         PointerExited += (_, _) => _magnifier.Hide();
@@ -1406,24 +1407,38 @@ public partial class OverlayWindow : Window
 
     private void OnPreviewKeyDown(object? sender, KeyEventArgs e)
     {
-        if (SessionInputSuspended)
+        if (!SessionInputSuspended && ProcessKeyDown(e.Key, e.KeyModifiers, e.Source))
         {
-            return;
+            e.Handled = true;
         }
+    }
+
+    /// <summary>What a key press means on the overlay; returns whether it was consumed. The real
+    /// KeyDown handler and the `key` automation command both call this.</summary>
+    private bool ProcessKeyDown(Key key, KeyModifiers modifiers, object? source)
+    {
+        RefreshGrabCursorOnModifier(key, modifiers, pressed: true);
 
         if (_activeTextEditor is not null)
         {
-            if (e.Key == Key.Escape)
+            if (key == Key.Escape)
             {
                 CancelActiveTextEditor();
-                e.Handled = true;
+                return true;
             }
-            else if (e.Key == Key.Enter)
+            if (key == Key.Enter)
             {
                 CommitActiveTextEditor();
-                e.Handled = true;
+                return true;
             }
-            return; // don't let Esc/Enter fall through to session-level handling while typing
+            return false; // everything else is typing for the editor
+        }
+
+        // The toolbar's size box holds focus: every key, Enter included, goes to it (its own
+        // Enter/Esc commit or revert and hand focus back), as in WPF.
+        if (source is TextBox)
+        {
+            return false;
         }
 
         // Feature B: Delete/Back removes a selected annotation; Esc deselects it. Both are a new
@@ -1431,27 +1446,26 @@ public partial class OverlayWindow : Window
         // text edit (the only other local stage) was already consumed above, and this must run
         // before it so Esc never eats a whole snip-clear just because a leftover selection happened
         // to still be checked.
-        if ((e.Key == Key.Delete || e.Key == Key.Back) && _annotations.SelectedShape is not null)
+        if ((key == Key.Delete || key == Key.Back) && _annotations.SelectedShape is not null)
         {
             _annotations.DeleteSelected();
-            e.Handled = true;
-            return;
+            return true;
         }
-        if (e.Key == Key.Escape && _annotations.SelectedShape is not null)
+        if (key == Key.Escape && _annotations.SelectedShape is not null)
         {
             _annotations.Deselect();
-            e.Handled = true;
-            return;
+            return true;
         }
 
         // Meta is accepted alongside Control so Cmd+C/Cmd+S/Cmd+Z work naturally on macOS - but
         // ONLY on macOS (O7 audit fix): on Windows, KeyModifiers.Meta is the Windows key, and
         // treating Win+C/Win+S/Win+Z as Copy/Save/Undo would collide with OS-level shortcuts and
         // surprise Windows/Linux users who never asked for a Meta-modified binding.
-        bool ctrl = (e.KeyModifiers & KeyModifiers.Control) != 0
-            || (OperatingSystem.IsMacOS() && (e.KeyModifiers & KeyModifiers.Meta) != 0);
+        bool ctrl = (modifiers & KeyModifiers.Control) != 0
+            || (OperatingSystem.IsMacOS() && (modifiers & KeyModifiers.Meta) != 0);
+        bool shift = (modifiers & KeyModifiers.Shift) != 0;
 
-        if (e.Key == Key.Escape)
+        if (key == Key.Escape)
         {
             // The session's cross-monitor two-stage Esc (clear an in-progress snip on whichever
             // monitor holds it, else close the whole overlay) needs the session's view, so it
@@ -1461,26 +1475,26 @@ public partial class OverlayWindow : Window
             // immediately cancels this whole session, or - with the picker disabled - does nothing
             // at all, so there's nothing local left for Esc to dismiss first.)
             _onCommand(OverlayCommand.CancelStage);
-            e.Handled = true;
+            return true;
         }
-        else if (e.Key == Key.Enter)
+        if (key == Key.Enter)
         {
             _onCommand(OverlayCommand.ConfirmPlain);
-            e.Handled = true;
+            return true;
         }
-        else if (ShortcutCommandFor(e.Key, e.KeyModifiers) is { } shortcut)
+        if (ShortcutCommandFor(key, modifiers) is { } shortcut)
         {
             _onCommand(shortcut);
-            e.Handled = true;
+            return true;
         }
-        else if (ctrl && e.Key == Key.S)
+        if (ctrl && key == Key.S)
         {
             _onCommand(OverlayCommand.Save);
-            e.Handled = true;
+            return true;
         }
-        else if (ctrl && e.Key == Key.Z)
+        if (ctrl && key == Key.Z)
         {
-            if ((e.KeyModifiers & KeyModifiers.Shift) != 0)
+            if (shift)
             {
                 _annotations.Redo(); // Ctrl+Shift+Z, the other common redo binding
             }
@@ -1488,13 +1502,95 @@ public partial class OverlayWindow : Window
             {
                 _annotations.Undo();
             }
-            e.Handled = true;
+            return true;
         }
-        else if (ctrl && e.Key == Key.Y)
+        if (ctrl && key == Key.Y)
         {
             _annotations.Redo();
-            e.Handled = true;
+            return true;
         }
+        if (ctrl && key == Key.A)
+        {
+            // Select the whole monitor this window covers, through the session's distribute step
+            // (as `select` does) so a spanning selection's shared rect is dropped too.
+            _annotations.Deselect();
+            _onSelectionStarted(this);
+            _onSpanningCandidate(this, Monitor.BoundsPx, false);
+            _onFinalizeNewSelection(this);
+            return true;
+        }
+        if (key is Key.Left or Key.Right or Key.Up or Key.Down && _dragMode == DragMode.None
+            && (_isSpanningSelection ? _spanningVirtualRectPx : _selectionPx) is { } arrowSel)
+        {
+            // Move the selection 1 px (Shift: 10 px); Ctrl resizes by its right/bottom edge. Not
+            // mid-drag (it would fight the pointer). A spanning selection moves as one virtual rect.
+            var dir = key switch
+            {
+                Key.Left => SelectionNudge.Direction.Left,
+                Key.Right => SelectionNudge.Direction.Right,
+                Key.Up => SelectionNudge.Direction.Up,
+                _ => SelectionNudge.Direction.Down,
+            };
+            var adjusted = SelectionNudge.Apply(arrowSel, dir, shift, resize: ctrl);
+            if (_isSpanningSelection)
+            {
+                _onSpanningCandidate(this, adjusted, !ctrl); // a move slides, a resize clamps
+                _onFinalizeNewSelection(this);
+            }
+            else
+            {
+                SetSelection(ClampToFrame(adjusted));
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>`key` automation command: one press or release through the same handlers a real key
+    /// reaches. Returns whether a press was consumed and the cursor afterwards.</summary>
+    internal (bool Handled, string Cursor) ProcessKeyForAutomation(Key key, KeyModifiers modifiers, bool up)
+    {
+        bool handled = false;
+        if (SessionInputSuspended)
+        {
+            // same as the real handlers: no keys while input is suspended
+        }
+        else if (up)
+        {
+            RefreshGrabCursorOnModifier(key, modifiers, pressed: false);
+        }
+        else
+        {
+            handled = ProcessKeyDown(key, modifiers, this);
+        }
+        return (handled, StandardCursors.NameOf(Cursor));
+    }
+
+    private void OnPreviewKeyUp(object? sender, KeyEventArgs e)
+    {
+        if (!SessionInputSuspended)
+        {
+            RefreshGrabCursorOnModifier(e.Key, e.KeyModifiers, pressed: false);
+        }
+    }
+
+    /// <summary>Shift/Ctrl press or release re-evaluates the modifier-grab cursor without a pointer
+    /// move. The event's own modifier state can predate the key (X11 reports the state before the
+    /// event), so the key itself is folded in.</summary>
+    private void RefreshGrabCursorOnModifier(Key key, KeyModifiers modifiers, bool pressed)
+    {
+        var flag = key switch
+        {
+            Key.LeftShift or Key.RightShift => KeyModifiers.Shift,
+            Key.LeftCtrl or Key.RightCtrl => KeyModifiers.Control,
+            _ => KeyModifiers.None,
+        };
+        if (flag == KeyModifiers.None)
+        {
+            return;
+        }
+        _lastKeyModifiers = pressed ? modifiers | flag : modifiers & ~flag;
+        UpdateCursor();
     }
 
     /// <summary>The rebindable Copy/Upload shortcut this key press is, if any (see

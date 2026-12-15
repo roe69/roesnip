@@ -18,4 +18,22 @@ public static class StandardCursors
         }
         return cursor;
     }
+
+    /// <summary>The standard type name of a cursor from <see cref="Of"/>, "tool" for any other
+    /// (a tool's bitmap cursor), "default" for none - for the `key` automation reply.</summary>
+    public static string NameOf(Cursor? cursor)
+    {
+        if (cursor is null)
+        {
+            return "default";
+        }
+        foreach (var (type, cached) in Cache)
+        {
+            if (ReferenceEquals(cached, cursor))
+            {
+                return type.ToString();
+            }
+        }
+        return "tool";
+    }
 }
