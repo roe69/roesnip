@@ -30,6 +30,24 @@ internal static unsafe class SpaFrameClock
         return 0;
     }
 
+    /// <summary>spa_meta_header {flags, offset, i64 pts, i64 dts_offset, u64 seq}: mutter's per-stream
+    /// count of queued buffers (cursor-only ones too). 0 when the buffer carries no header.</summary>
+    public static ulong HeaderSeq(IntPtr spaBuffer)
+    {
+        if (spaBuffer == IntPtr.Zero) return 0;
+        uint count = *(uint*)spaBuffer;
+        byte* metas = *(byte**)((byte*)spaBuffer + 8);
+        if (metas == null) return 0;
+        for (uint i = 0; i < count; i++)
+        {
+            byte* m = metas + i * 16;
+            if (*(uint*)m != 1 /* SPA_META_Header */ || *(uint*)(m + 4) < 32) continue;
+            byte* h = *(byte**)(m + 8);
+            return h == null ? 0 : *(ulong*)(h + 24);
+        }
+        return 0;
+    }
+
     /// <summary>Notes a video buffer for the recorder: its pts and its SPA_META_VideoDamage regions
     /// (absent meta = change unknown). Cheap no-op while nothing records.</summary>
     public static void Note(FrameNoteLog notes, IntPtr spaBuffer, long presentedNs, int bufferWidth, int bufferHeight)

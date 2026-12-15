@@ -26,8 +26,8 @@ public enum LockBasis : byte
 /// smaller), then it is refitted twice as sum of deltas / sum of multiples over the deltas within
 /// 2/5 of a multiple (wider than the tolerance, so timing jitter does not bias it). Steady = at
 /// least 12 deltas, 3/4 of them steady, 1/4 single beats (an irregular vsync-quantised series fits
-/// multiples of one vsync but rarely repeats one beat) and half within half the tolerance or the
-/// jitter floor (3 and 4 vsyncs mixed fit their mean loosely, never tightly). Content changes
+/// multiples of one vsync but rarely repeats one beat) and 2/3 within half the tolerance or the
+/// jitter floor (3, 4 and 5 vsyncs mixed fit their mean with the 4s tight: about half). Content changes
 /// (maxMultiple 1) use <see cref="EstimateSingleBeats"/>. Allocation-free after construction.</summary>
 public sealed class CadenceEstimator
 {
@@ -106,7 +106,7 @@ public sealed class CadenceEstimator
         }
         Interval = Math.Max(0, best);
         Steady = best > 0 && _count >= MinSamples && bestSteady * 4 >= _count * 3 && ones * 4 >= _count
-            && tight * 2 >= _count;
+            && tight * 3 >= _count * 2;
     }
 
     /// <summary>Every beat seen (content changes): the interval is the plain mean of the deltas

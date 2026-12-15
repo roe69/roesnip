@@ -20,14 +20,31 @@ public sealed class FrameNoteLog
     private int _count;
     private int _left, _top, _width, _height, _monitorWidth, _monitorHeight;
     private volatile bool _watching;
+    private ulong _lastSeq;
+    private long _buffers, _missed;
 
     public bool Watching => _watching;
 
-    /// <summary>Starts (or moves) the watched region, in monitor pixels; clears older notes.</summary>
+    /// <summary>Buffers dequeued while watching, and buffers the producer queued that this consumer
+    /// never dequeued (header sequence gaps). A compositor that skips a frame queues nothing, so
+    /// missed buffers are lost between producer and consumer, not frames the compositor dropped.</summary>
+    public (long Dequeued, long Missed) Buffers
+    {
+        get { lock (_gate) return (_buffers, _missed); }
+    }
+
+    /// <summary>Starts (or moves) the watched region, in monitor pixels; clears older notes. A fresh
+    /// start also resets <see cref="Buffers"/>.</summary>
     public void Watch(int left, int top, int width, int height, int monitorWidth, int monitorHeight)
     {
         lock (_gate)
         {
+            if (!_watching)
+            {
+                _lastSeq = 0;
+                _buffers = 0;
+                _missed = 0;
+            }
             _left = left;
             _top = top;
             _width = width;
@@ -68,6 +85,20 @@ public sealed class FrameNoteLog
             _ring[(_head + _count) % Capacity] = new FrameNote(presentedNs, change);
             if (_count < Capacity) _count++;
             else _head = (_head + 1) % Capacity;
+        }
+    }
+
+    /// <summary>Any dequeued buffer (video or cursor-only) with its header sequence (0 = none).</summary>
+    public void Dequeued(ulong seq)
+    {
+        if (!_watching) return;
+        lock (_gate)
+        {
+            if (!_watching) return;
+            _buffers++;
+            if (seq == 0) return;
+            if (_lastSeq != 0 && seq > _lastSeq + 1) _missed += (long)(seq - _lastSeq - 1);
+            if (seq > _lastSeq) _lastSeq = seq;
         }
     }
 

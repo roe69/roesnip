@@ -325,6 +325,7 @@ internal sealed unsafe class ShmScreenCastStream : IScreenCastStream
             IntPtr last = IntPtr.Zero, b;
             while ((b = pw_stream_dequeue_buffer(n._stream)) != IntPtr.Zero)
             {
+                if (n._notes.Watching) n._notes.Dequeued(SpaFrameClock.HeaderSeq(*(IntPtr*)b));
                 if (n.HasPixels(*(IntPtr*)b))
                 {
                     n.NoteFrame(*(IntPtr*)b);

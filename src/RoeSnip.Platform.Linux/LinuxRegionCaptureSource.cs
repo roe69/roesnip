@@ -217,7 +217,14 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
         }
         finally
         {
-            notes?.Stop();
+            if (notes is not null)
+            {
+                // Missed = queued by mutter, never dequeued here (consumer-side loss); frames mutter
+                // itself skipped ("too early" throttle) leave no sequence gap.
+                var (dequeued, missed) = notes.Buffers;
+                FileLog.Write($"RoeSnip: recording node {_nodeId} buffers: {dequeued} dequeued, {missed} missed (sequence gaps)");
+                notes.Stop();
+            }
         }
     }
 

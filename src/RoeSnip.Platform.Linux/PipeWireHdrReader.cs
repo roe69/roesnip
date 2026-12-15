@@ -412,6 +412,7 @@ internal sealed unsafe class HdrScreenCastStream : IScreenCastStream
             while ((b = pw_stream_dequeue_buffer(n._stream)) != IntPtr.Zero)
             {
                 IntPtr spa = *(IntPtr*)b;
+                if (n._notes.Watching) n._notes.Dequeued(SpaFrameClock.HeaderSeq(spa));
                 if (n.IsVideo(spa))
                 {
                     n.NoteFrame(spa);

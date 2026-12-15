@@ -462,6 +462,22 @@ public class PresentedFrameScheduleTests
         Assert.Equal(0, log.Drain(all));
     }
 
+    [Fact]
+    public void FrameNoteLog_CountsSequenceGapsWhileWatching()
+    {
+        var log = new FrameNoteLog();
+        log.Dequeued(5); // not watching: ignored
+        log.Watch(0, 0, 10, 10, 100, 100);
+        foreach (ulong seq in new ulong[] { 10, 11, 14, 15, 0, 16, 20 }) log.Dequeued(seq);
+        Assert.Equal((7L, 5L), log.Buffers); // 12, 13, 17, 18, 19 never dequeued
+        log.Watch(5, 5, 10, 10, 100, 100); // moved while watching: counts kept
+        Assert.Equal((7L, 5L), log.Buffers);
+        log.Stop();
+        log.Watch(0, 0, 10, 10, 100, 100); // a new recording starts from zero
+        log.Dequeued(40);
+        Assert.Equal((1L, 0L), log.Buffers);
+    }
+
     [Theory]
     [InlineData(60.0)]
     [InlineData(144.0)]
