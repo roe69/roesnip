@@ -5,6 +5,7 @@ using Avalonia.Media;
 using RoeSnip.Core.Capture;
 using SelectionHandle = RoeSnip.Core.Overlay.SelectionHandle;
 using SelectionEdges = RoeSnip.Core.Overlay.SelectionEdges;
+using SelectionFrame = RoeSnip.Core.Overlay.SelectionFrame;
 
 namespace RoeSnip.App.Overlay;
 
@@ -19,21 +20,15 @@ public sealed class SelectionAdorner : Control
 {
     private const double HandleHitPaddingPx = 7.0;
 
-    // Two-tone border: a dark under-stroke for contrast on light content, light dashes on top.
+    // Two-tone border, colours from Core SelectionFrame (shared with the recording outline).
     // Internal: Magnifier reuses these for the loupe's selection-border preview.
     internal static readonly IPen BorderUnderPen = new Pen(
-        new SolidColorBrush(Color.FromArgb(0xB0, 0x00, 0x00, 0x00)), 1.0);
+        SelectionFrameRenderer.Brush(SelectionFrame.UnderArgb), SelectionFrame.LineDip);
     internal static readonly IPen BorderDashPen = new Pen(
-        new SolidColorBrush(Color.FromArgb(0xFF, 0xDC, 0xDC, 0xE0)), 1.0,
-        new DashStyle(new double[] { 3, 3 }, 0));
-    private static readonly IPen CornerUnderPen = new Pen(
-        new SolidColorBrush(Color.FromArgb(0xC0, 0x00, 0x00, 0x00)), 3.0);
-    private static readonly IPen CornerPen = new Pen(
-        new SolidColorBrush(Color.FromArgb(0xFF, 0xF5, 0xF5, 0xF8)), 2.0);
+        SelectionFrameRenderer.Brush(SelectionFrame.DashArgb), SelectionFrame.LineDip,
+        new DashStyle(new[] { SelectionFrame.DashDip, SelectionFrame.DashDip }, 0));
 
-    private const double CornerArmDip = 13.0;
-
-    private static readonly IBrush BadgeBackground = new SolidColorBrush(Color.FromArgb(0xD0, 0x10, 0x10, 0x12));
+    private static readonly IBrush BadgeBackground = SelectionFrameRenderer.Brush(SelectionFrame.BadgeBackgroundArgb);
 
     public RectPhysical? SelectionPx { get; set; }
     public double DeviceScaleX { get; set; } = 1.0;
@@ -130,15 +125,12 @@ public sealed class SelectionAdorner : Control
 
         var dipRect = new Rect(r.Left / sx, r.Top / sy, Math.Max(0, r.Width / sx), Math.Max(0, r.Height / sy));
 
-        // Snap to the pixel grid so a 1px line stays crisp.
-        var edgeRect = new Rect(
-            Math.Round(dipRect.Left) + 0.5, Math.Round(dipRect.Top) + 0.5,
-            Math.Max(0, Math.Round(dipRect.Width) - 1), Math.Max(0, Math.Round(dipRect.Height) - 1));
-
-        dc.DrawRectangle(null, BorderUnderPen, edgeRect);
-        dc.DrawRectangle(null, BorderDashPen, edgeRect);
-
-        DrawCornerBrackets(dc, edgeRect, RealEdges);
+        // The recording outline's frame: outside the selected pixels, inside only on an edge
+        // flush with this window.
+        RectPhysical? room = Bounds.Width > 0 && Bounds.Height > 0
+            ? new RectPhysical(0, 0, (int)Math.Round(Bounds.Width * sx), (int)Math.Round(Bounds.Height * sy))
+            : null; // sized to the window by OverlayWindow
+        SelectionFrameRenderer.Draw(dc, SelectionFrame.Compute(r, sx, RealEdges, room), sx, sy);
 
         if (SuppressBadge)
         {
@@ -160,41 +152,5 @@ public sealed class SelectionAdorner : Control
         var badgeRect = new Rect(Math.Max(0, badgeX), badgeY, formatted.Width + badgePad * 2, formatted.Height + badgePad * 2);
         dc.DrawRectangle(BadgeBackground, null, badgeRect, 3.0, 3.0);
         dc.DrawText(formatted, new Point(badgeRect.Left + badgePad, badgeRect.Top + badgePad));
-    }
-
-    private static void DrawCornerBrackets(DrawingContext dc, Rect r, SelectionEdges realEdges)
-    {
-        double arm = Math.Min(CornerArmDip, Math.Min(r.Width, r.Height) / 2);
-        if (arm <= 1)
-            return;
-
-        bool topLeftReal = (realEdges & (SelectionEdges.Left | SelectionEdges.Top)) == (SelectionEdges.Left | SelectionEdges.Top);
-        bool topRightReal = (realEdges & (SelectionEdges.Right | SelectionEdges.Top)) == (SelectionEdges.Right | SelectionEdges.Top);
-        bool bottomRightReal = (realEdges & (SelectionEdges.Right | SelectionEdges.Bottom)) == (SelectionEdges.Right | SelectionEdges.Bottom);
-        bool bottomLeftReal = (realEdges & (SelectionEdges.Left | SelectionEdges.Bottom)) == (SelectionEdges.Left | SelectionEdges.Bottom);
-
-        foreach (var pen in new[] { CornerUnderPen, CornerPen })
-        {
-            if (topLeftReal)
-            {
-                dc.DrawLine(pen, new Point(r.Left, r.Top), new Point(r.Left + arm, r.Top));
-                dc.DrawLine(pen, new Point(r.Left, r.Top), new Point(r.Left, r.Top + arm));
-            }
-            if (topRightReal)
-            {
-                dc.DrawLine(pen, new Point(r.Right, r.Top), new Point(r.Right - arm, r.Top));
-                dc.DrawLine(pen, new Point(r.Right, r.Top), new Point(r.Right, r.Top + arm));
-            }
-            if (bottomRightReal)
-            {
-                dc.DrawLine(pen, new Point(r.Right, r.Bottom), new Point(r.Right - arm, r.Bottom));
-                dc.DrawLine(pen, new Point(r.Right, r.Bottom), new Point(r.Right, r.Bottom - arm));
-            }
-            if (bottomLeftReal)
-            {
-                dc.DrawLine(pen, new Point(r.Left, r.Bottom), new Point(r.Left + arm, r.Bottom));
-                dc.DrawLine(pen, new Point(r.Left, r.Bottom), new Point(r.Left, r.Bottom - arm));
-            }
-        }
     }
 }

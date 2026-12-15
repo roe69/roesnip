@@ -6,50 +6,41 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Threading;
+using RoeSnip.App.Overlay;
 using RoeSnip.Core.Capture;
+using RoeSnip.Core.Overlay;
 
 namespace RoeSnip.App.Recording;
 
 /// <summary>The "this is being recorded" frame AND the handle for resizing/moving the recorded
-/// region (item 21) - ported from the WPF reference's src/RoeSnip/Recording/RegionOutline.cs (that
-/// file's own doc comment is the full design rationale for the band/inner click-through contract;
-/// read it before changing behavior here):
+/// region - ported from the WPF reference's src/RoeSnip/Recording/RegionOutline.cs (that file's own
+/// doc comment is the design rationale for the band/inner click-through contract):
 ///   - Setup (allowResize=true): drag an EDGE or CORNER of the band to RESIZE; hold Shift or Ctrl and
-///     drag anywhere inside to MOVE. A plain click inside does nothing (passes through to the app
-///     being recorded).
+///     drag anywhere inside to MOVE (the inner shows a faint tint while the key is held). A plain
+///     click inside does nothing (passes through to the app being recorded).
 ///   - Capturing/Reviewing (allowResize=false, size locked to the encoder): dragging any edge/corner
 ///     MOVES the region, no modifier needed.
+/// The frame itself is Core SelectionFrame, the snip overlay's selection frame, laid in the band
+/// outside the recorded pixels.
 ///
-/// MECHANISM DEVIATION from the WPF reference (documented, not a silent reinterpretation): WPF
-/// achieves cross-process click-through via a genuinely alpha-0 WS_EX_LAYERED pixel plus a subclassed
-/// WM_NCHITTEST returning HTTRANSPARENT for the band's own zone classification - a Win32 window-
-/// message-pump technique this port's OverlayWindow never needed (it owns the whole screen, so it
-/// never has to let a click fall through to another process) and Avalonia's own Win32 backend gives
-/// no supported hook to safely replicate (subclassing Avalonia's own window procedure risks fighting
-/// its internal message handling). Instead, this class toggles the WS_EX_TRANSPARENT extended style
-/// bit on/off via a polling timer (~16ms, the same cadence class the WPF reference's own 20ms
-/// modifier-poll already established as safe under encoder load): WS_EX_TRANSPARENT ON makes the
-/// WHOLE window invisible to the OS's hit-testing (a real, well-established Win32 mechanism - clicks
-/// fall through to whatever is behind, including a different process) so it is set whenever the
-/// cursor is over the click-through inner (no modifier held, not mid-drag), and cleared whenever the
-/// cursor is over the band (or the modifier-held inner, or an active drag) so THIS window receives
-/// ordinary Avalonia pointer input there. The band's own resize/move zone classification and drag
-/// math are ported verbatim from the WPF reference's ZoneAt/ApplyDrag; button-down/up is read via
-/// GetAsyncKeyState(VK_LBUTTON) on the same poll rather than a WM_LBUTTONDOWN/UP subclass hook, for
-/// the same "no window-procedure subclassing" reason above.
-///
-/// Linux (X11/XWayland): an override-redirect window whose X input shape is the band only, so the
-/// inner passes clicks through; band drags arrive as ordinary pointer events. No Shift/Ctrl move
-/// from inside there. macOS: same pointer path; its transparent pixels let clicks through, so
-/// the inner is never painted there.</summary>
+/// Click-through per OS:
+///   - Windows: a ~16 ms poll toggles WS_EX_TRANSPARENT (whole window click-through) by the zone
+///     under the cursor and reads the button via GetAsyncKeyState - no window-procedure subclassing
+///     of Avalonia's own window.
+///   - Linux (X11/XWayland): override-redirect window whose X input shape is the band only; while
+///     Shift/Ctrl is held (X11ModifierProbe) the shape covers the inner too. XWayland does not see
+///     modifiers while a native Wayland app has focus, so a RIGHT-button drag on the band also moves
+///     the region in Setup.
+///   - macOS: the window server passes clicks through transparent pixels, so the band carries a
+///     faint fill and the inner is painted only while Shift/Ctrl is held (CGEventSourceFlagsState).</summary>
 public sealed class RegionOutline : Window
 {
-    private const int BandPx = 8;
     private const int MinSizePx = 32;
 
     private enum DragKind { None, Move, Left, Right, Top, Bottom, TopLeft, TopRight, BottomLeft, BottomRight }
 
     private readonly MonitorInfo _monitor;
+    private readonly int _bandPx; // grab band and frame room, physical pixels (Core SelectionFrame.BandPx)
     private RectPhysical _selectionPx; // monitor-relative physical pixels - same convention as RecordingSession's own field
     private readonly OutlineElement _element;
 
@@ -59,7 +50,11 @@ public sealed class RegionOutline : Window
     private RectPhysical _dragStartSel;
     private bool _wasTransparent = true; // last WS_EX_TRANSPARENT state actually applied - avoids a redundant SetWindowLongPtr every tick
     private bool _wasLeftDown;
+    private bool _modifierHeld; // Shift/Ctrl, as last polled (Linux/macOS)
     private DispatcherTimer? _poll;
+#if LINUX_BACKEND
+    private RoeSnip.Platform.Linux.X11ModifierProbe? _x11Modifiers;
+#endif
 
     /// <summary>Raised on the UI thread whenever a drag changes the region (move or resize), with the
     /// new MONITOR-RELATIVE selection (RecordingSession's own convention - see its field doc).</summary>
@@ -69,6 +64,7 @@ public sealed class RegionOutline : Window
     {
         _monitor = monitor;
         _selectionPx = selectionPx;
+        _bandPx = SelectionFrame.BandPx(Math.Max(1.0, Math.Max(monitor.Scale, monitor.DpiX / 96.0)));
 
         WindowDecorations = WindowDecorations.None;
         TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
@@ -78,13 +74,24 @@ public sealed class RegionOutline : Window
         ShowActivated = false;
         CanResize = false;
         Focusable = false;
-        Cursor = new Cursor(StandardCursorType.Arrow);
+        Cursor = StandardCursors.Of(StandardCursorType.Arrow);
 
-        _element = new OutlineElement { Selection = selectionPx, ShowInnerTint = !OperatingSystem.IsMacOS() };
+        _element = new OutlineElement { Selection = selectionPx, BandPx = _bandPx, Setup = true };
         Content = _element;
 
         Opened += OnOpened;
-        Closed += (_, _) => { _poll?.Stop(); _poll = null; };
+        Closed += (_, _) =>
+        {
+            _poll?.Stop();
+            _poll = null;
+#if LINUX_BACKEND
+            if (OperatingSystem.IsLinux())
+            {
+                _x11Modifiers?.Dispose();
+                _x11Modifiers = null;
+            }
+#endif
+        };
 
 #if LINUX_BACKEND
         if (OperatingSystem.IsLinux() && TryGetPlatformHandle() is { } handle)
@@ -94,28 +101,34 @@ public sealed class RegionOutline : Window
 #endif
     }
 
-    // ---------- Linux: input shape limits clicks to the band; drags come as pointer events ----------
+    // ---------- Linux/macOS: pointer events on the band (and the held inner) ----------
 
     private void UpdateLinuxInputShape()
     {
 #if LINUX_BACKEND
-        // The shape is window-relative: a move keeps it, only a new size needs one (each call opens
-        // an X connection, too slow for every drag step).
-        var size = (_selectionPx.Width, _selectionPx.Height);
-        if (size == _shapedSize)
+        // The shape is window-relative: a move keeps it, only a new size or a modifier change needs
+        // one (each call opens an X connection, too slow for every drag step).
+        if (!OperatingSystem.IsLinux())
         {
             return;
         }
-        if (OperatingSystem.IsLinux() && TryGetPlatformHandle() is { } handle
-            && RoeSnip.Platform.Linux.X11FrameWindow.SetBandInputShape(handle.Handle,
-                _selectionPx.Width + BandPx * 2, _selectionPx.Height + BandPx * 2, BandPx))
+        var shape = (_selectionPx.Width, _selectionPx.Height, _modifierHeld);
+        if (shape == _shaped || TryGetPlatformHandle() is not { } handle)
         {
-            _shapedSize = size;
+            return;
+        }
+        int w = _selectionPx.Width + _bandPx * 2, h = _selectionPx.Height + _bandPx * 2;
+        bool ok = _modifierHeld
+            ? RoeSnip.Platform.Linux.X11FrameWindow.SetFullInputShape(handle.Handle, w, h)
+            : RoeSnip.Platform.Linux.X11FrameWindow.SetBandInputShape(handle.Handle, w, h, _bandPx);
+        if (ok)
+        {
+            _shaped = shape;
         }
 #endif
     }
 
-    private (int, int) _shapedSize = (-1, -1);
+    private (int, int, bool) _shaped = (-1, -1, false);
 
     /// <summary>Screen pixel of a pointer event: the window origin this class last set plus the
     /// event's window-relative position.</summary>
@@ -124,18 +137,23 @@ public sealed class RegionOutline : Window
         double scale = Math.Max(1.0, RenderScaling);
         var p = e.GetPosition(this);
         var b = _monitor.BoundsPx;
-        return (b.Left + _selectionPx.Left - BandPx + (int)Math.Round(p.X * scale),
-            b.Top + _selectionPx.Top - BandPx + (int)Math.Round(p.Y * scale));
+        return (b.Left + _selectionPx.Left - _bandPx + (int)Math.Round(p.X * scale),
+            b.Top + _selectionPx.Top - _bandPx + (int)Math.Round(p.Y * scale));
     }
 
-    private void OnLinuxPointerPressed(object? sender, PointerPressedEventArgs e)
+    private void OnPointerPressedNonWindows(object? sender, PointerPressedEventArgs e)
     {
-        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
-        {
-            return;
-        }
+        var props = e.GetCurrentPoint(this).Properties;
         var (x, y) = ScreenPx(e);
-        var kind = ZoneAt(x, y, modifierHeld: false);
+        var kind = DragKind.None;
+        if (props.IsLeftButtonPressed)
+        {
+            kind = ZoneAt(x, y, _modifierHeld);
+        }
+        else if (props.IsRightButtonPressed && OperatingSystem.IsLinux() && ZoneAt(x, y, false) != DragKind.None)
+        {
+            kind = DragKind.Move; // Wayland stand-in for Shift/Ctrl-drag (see class doc)
+        }
         if (kind == DragKind.None)
         {
             return;
@@ -144,30 +162,23 @@ public sealed class RegionOutline : Window
         _dragStartCursorX = x;
         _dragStartCursorY = y;
         _dragStartSel = _selectionPx;
+        _element.Cursor = StandardCursors.Of(CursorTypeFor(kind));
         e.Pointer.Capture(_element);
         e.Handled = true;
     }
 
-    private void OnLinuxPointerMoved(object? sender, PointerEventArgs e)
+    private void OnPointerMovedNonWindows(object? sender, PointerEventArgs e)
     {
         var (x, y) = ScreenPx(e);
         if (_drag == DragKind.None)
         {
-            _element.Cursor = RoeSnip.App.Overlay.StandardCursors.Of(CursorTypeFor(ZoneAt(x, y, modifierHeld: false)));
+            _element.Cursor = StandardCursors.Of(CursorTypeFor(ZoneAt(x, y, _modifierHeld)));
             return;
         }
-        var next = ApplyDrag(_drag, _dragStartSel, x - _dragStartCursorX, y - _dragStartCursorY);
-        if (next != _selectionPx)
-        {
-            _selectionPx = next;
-            _element.Selection = next;
-            _element.InvalidateVisual();
-            MoveWindowToSelection();
-            RegionChanged?.Invoke(next);
-        }
+        ApplyDragTo(ApplyDrag(_drag, _dragStartSel, x - _dragStartCursorX, y - _dragStartCursorY));
     }
 
-    private void OnLinuxPointerReleased(object? sender, PointerReleasedEventArgs e)
+    private void OnPointerReleasedNonWindows(object? sender, PointerReleasedEventArgs e)
     {
         if (_drag != DragKind.None)
         {
@@ -176,13 +187,26 @@ public sealed class RegionOutline : Window
         }
     }
 
+    private void ApplyDragTo(RectPhysical next)
+    {
+        if (next == _selectionPx)
+        {
+            return;
+        }
+        _selectionPx = next;
+        _element.Selection = next;
+        _element.InvalidateVisual();
+        MoveWindowToSelection();
+        RegionChanged?.Invoke(next);
+    }
+
     /// <summary>Setup vs capturing. In Setup the band resizes and a Shift/Ctrl-held inner shows the
     /// visible move tint; once capturing (size locked) the band moves and a held inner paints only
-    /// the imperceptible ghost fill.</summary>
+    /// the imperceptible hit fill.</summary>
     public void SetInteractionMode(bool allowResize)
     {
         _allowResize = allowResize;
-        _element.ShowInnerTint = allowResize && !OperatingSystem.IsMacOS(); // macOS: any painted inner pixel would take the clicks
+        _element.Setup = allowResize;
         _element.InvalidateVisual();
     }
 
@@ -190,38 +214,65 @@ public sealed class RegionOutline : Window
     {
         MoveWindowToSelection();
 
-        if (!OperatingSystem.IsWindows()) // Linux: input shape = band; macOS: fully transparent pixels pass clicks through
+        _poll = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(OperatingSystem.IsWindows() ? 16 : 20) };
+        if (OperatingSystem.IsWindows())
         {
-            PointerPressed += OnLinuxPointerPressed;
-            PointerMoved += OnLinuxPointerMoved;
-            PointerReleased += OnLinuxPointerReleased;
-            return;
+            ApplyTransparent(true); // starts fully click-through; the poll corrects it the instant the cursor is over the band
+            _poll.Tick += OnPollTick;
         }
-        if (!OperatingSystem.IsWindows())
+        else
         {
-            return; // no click-through mechanism to poll for - see class doc comment
+            PointerPressed += OnPointerPressedNonWindows;
+            PointerMoved += OnPointerMovedNonWindows;
+            PointerReleased += OnPointerReleasedNonWindows;
+#if LINUX_BACKEND
+            if (OperatingSystem.IsLinux())
+            {
+                _x11Modifiers = RoeSnip.Platform.Linux.X11ModifierProbe.TryOpen();
+            }
+#endif
+            _poll.Tick += (_, _) => PollModifierNonWindows();
         }
-
-        ApplyTransparent(true); // starts fully click-through; the poll below corrects it the instant the cursor is over the band
-        _poll = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(16) };
-        _poll.Tick += OnPollTick;
         _poll.Start();
     }
 
     // Named method-group handler (not an inline lambda) so the platform-compat analyzer can see this
-    // is only ever wired up inside OnOpened's own OperatingSystem.IsWindows() guard above - matching
-    // item 15's ElevationManager precedent (an inline lambda closure hides the guard from CA1416's
-    // flow analysis).
+    // is only ever wired up inside OnOpened's own OperatingSystem.IsWindows() guard above.
     [SupportedOSPlatform("windows")]
     private void OnPollTick(object? sender, EventArgs e) => PollWindows();
+
+    /// <summary>Linux/macOS: Shift/Ctrl paints (macOS) or shapes (Linux) the inner so it takes the
+    /// move drag; released, the inner is click-through again. A live drag keeps its capture.</summary>
+    private void PollModifierNonWindows()
+    {
+        bool held = false;
+#if LINUX_BACKEND
+        if (OperatingSystem.IsLinux())
+        {
+            held = _x11Modifiers?.ShiftOrControlHeld() ?? false;
+        }
+#endif
+        if (OperatingSystem.IsMacOS())
+        {
+            held = MacModifiers.ShiftOrControlHeld();
+        }
+        if (held == _modifierHeld)
+        {
+            return;
+        }
+        _modifierHeld = held;
+        _element.InnerHeld = held;
+        _element.InvalidateVisual();
+        UpdateLinuxInputShape();
+    }
 
     private void MoveWindowToSelection()
     {
         double scale = _monitor.DpiX / 96.0;
-        int outerW = _selectionPx.Width + BandPx * 2;
-        int outerH = _selectionPx.Height + BandPx * 2;
+        int outerW = _selectionPx.Width + _bandPx * 2;
+        int outerH = _selectionPx.Height + _bandPx * 2;
         var b = _monitor.BoundsPx;
-        Position = new PixelPoint(b.Left + _selectionPx.Left - BandPx, b.Top + _selectionPx.Top - BandPx);
+        Position = new PixelPoint(b.Left + _selectionPx.Left - _bandPx, b.Top + _selectionPx.Top - _bandPx);
         Width = outerW / scale;
         Height = outerH / scale;
         UpdateLinuxInputShape();
@@ -239,6 +290,11 @@ public sealed class RegionOutline : Window
         bool leftDown = (Native.GetAsyncKeyState(Native.VK_LBUTTON) & 0x8000) != 0;
         bool modifier = (Native.GetAsyncKeyState(Native.VK_SHIFT) & 0x8000) != 0
             || (Native.GetAsyncKeyState(Native.VK_CONTROL) & 0x8000) != 0;
+        if (modifier != _element.InnerHeld)
+        {
+            _element.InnerHeld = modifier; // the Setup move tint, as in WPF
+            _element.InvalidateVisual();
+        }
 
         if (_drag != DragKind.None)
         {
@@ -248,15 +304,7 @@ public sealed class RegionOutline : Window
             }
             else
             {
-                var next = ApplyDrag(_drag, _dragStartSel, cur.X - _dragStartCursorX, cur.Y - _dragStartCursorY);
-                if (next != _selectionPx)
-                {
-                    _selectionPx = next;
-                    _element.Selection = next;
-                    _element.InvalidateVisual();
-                    MoveWindowToSelection();
-                    RegionChanged?.Invoke(next);
-                }
+                ApplyDragTo(ApplyDrag(_drag, _dragStartSel, cur.X - _dragStartCursorX, cur.Y - _dragStartCursorY));
             }
             _wasLeftDown = leftDown;
             return; // stay non-transparent for the whole drag regardless of zone
@@ -268,7 +316,7 @@ public sealed class RegionOutline : Window
         {
             ApplyTransparent(wantTransparent);
         }
-        _element.Cursor = RoeSnip.App.Overlay.StandardCursors.Of(CursorTypeFor(kind));
+        _element.Cursor = StandardCursors.Of(CursorTypeFor(kind));
 
         if (!wantTransparent && leftDown && !_wasLeftDown)
         {
@@ -299,25 +347,24 @@ public sealed class RegionOutline : Window
 
     /// <summary>Classifies a screen point (physical pixels, virtual-desktop-absolute - the same
     /// convention GetCursorPos itself uses) into a drag zone given the current mode. Ported verbatim
-    /// from the WPF reference's ZoneAt, minus the modifier read (passed in here since this port reads
-    /// it once per poll tick rather than re-querying per call).</summary>
+    /// from the WPF reference's ZoneAt, minus the modifier read (passed in).</summary>
     private DragKind ZoneAt(int screenX, int screenY, bool modifierHeld)
     {
         var b = _monitor.BoundsPx;
         int selLeft = b.Left + _selectionPx.Left, selTop = b.Top + _selectionPx.Top;
-        int rx = screenX - (selLeft - BandPx);
-        int ry = screenY - (selTop - BandPx);
-        int outerW = _selectionPx.Width + BandPx * 2;
-        int outerH = _selectionPx.Height + BandPx * 2;
+        int rx = screenX - (selLeft - _bandPx);
+        int ry = screenY - (selTop - _bandPx);
+        int outerW = _selectionPx.Width + _bandPx * 2;
+        int outerH = _selectionPx.Height + _bandPx * 2;
         if (rx < 0 || ry < 0 || rx >= outerW || ry >= outerH)
         {
             return DragKind.None;
         }
 
-        bool nearLeft = rx < BandPx;
-        bool nearRight = rx >= BandPx + _selectionPx.Width;
-        bool nearTop = ry < BandPx;
-        bool nearBottom = ry >= BandPx + _selectionPx.Height;
+        bool nearLeft = rx < _bandPx;
+        bool nearRight = rx >= _bandPx + _selectionPx.Width;
+        bool nearTop = ry < _bandPx;
+        bool nearBottom = ry >= _bandPx + _selectionPx.Height;
         bool onBand = nearLeft || nearRight || nearTop || nearBottom;
 
         if (onBand)
@@ -343,9 +390,8 @@ public sealed class RegionOutline : Window
     {
         DragKind.Left or DragKind.Right => StandardCursorType.SizeWestEast,
         DragKind.Top or DragKind.Bottom => StandardCursorType.SizeNorthSouth,
-        // Avalonia's StandardCursorType has no generic diagonal-resize glyph (same gap item 07's own
-        // doc comment already notes for the selection endpoint cursor) - reuse the nearest corner
-        // cursor instead of a dedicated SizeNWSE/SizeNESW.
+        // Avalonia's StandardCursorType has no generic diagonal-resize glyph - reuse the nearest
+        // corner cursor instead of a dedicated SizeNWSE/SizeNESW.
         DragKind.TopLeft or DragKind.BottomRight => StandardCursorType.TopLeftCorner,
         DragKind.TopRight or DragKind.BottomLeft => StandardCursorType.TopRightCorner,
         DragKind.Move => StandardCursorType.SizeAll,
@@ -354,10 +400,10 @@ public sealed class RegionOutline : Window
 
     /// <summary>Computes the new selection for a drag of <paramref name="kind"/> by (dx,dy) from the
     /// selection captured at drag start. Moves translate; resizes move the grabbed edge(s) while the
-    /// opposite edge stays put. Clamped to THIS monitor's own bounds (single-monitor recording only in
-    /// this port - see RecordingController.cs's own doc comment; the WPF reference clamps to the union
-    /// of every monitor, which has no meaning here), kept at/above the minimum, and forced to even
-    /// width/height (the H.264/GIF encoders need even dimensions).</summary>
+    /// opposite edge stays put. Clamped to THIS monitor's own bounds (single-monitor recording in
+    /// this port; the WPF reference clamps to the union of every monitor and hands the recorder
+    /// over), kept at/above the minimum, and forced to even width/height (the H.264/GIF encoders
+    /// need even dimensions).</summary>
     private RectPhysical ApplyDrag(DragKind kind, RectPhysical s, int dx, int dy)
     {
         var mb = _monitor.BoundsPx;
@@ -388,13 +434,10 @@ public sealed class RegionOutline : Window
         return RectPhysical.FromSize(left, top, Math.Max(MinSizePx, w), Math.Max(MinSizePx, h));
     }
 
-    /// <summary>Automation hook (item 21f, AppShell/AutomationServer.cs `select` command while a
-    /// recording is active): applies a new MONITOR-RELATIVE selection exactly like a finished band
-    /// drag would, without needing a live mouse-move stream. While size-locked
-    /// (<see cref="_allowResize"/> false) this is a MOVE-ONLY call exactly like a real band drag would
-    /// be in that state (<see cref="ZoneAt"/> only ever returns <see cref="DragKind.Move"/> then) -
-    /// the incoming rect's width/height are ignored and the CURRENT selection's own width/height are
-    /// kept.</summary>
+    /// <summary>Automation hook (AppShell/AutomationServer.cs `select` command while a recording is
+    /// active): applies a new MONITOR-RELATIVE selection exactly like a finished band drag would.
+    /// While size-locked (<see cref="_allowResize"/> false) this is MOVE-ONLY, like a real band drag
+    /// in that state - the incoming width/height are ignored.</summary>
     public void SetSelectionForAutomation(RectPhysical monitorRelativeRect)
     {
         var r = monitorRelativeRect.Normalized();
@@ -419,31 +462,20 @@ public sealed class RegionOutline : Window
         catch (InvalidOperationException) { /* already closing */ }
     }
 
-    /// <summary>Draws the gray dotted region-boundary line plus the near-invisible fills that make
-    /// the band visible - the fills here are purely cosmetic in this port (they carried the
-    /// hit-testing contract in the WPF reference's own per-pixel-alpha mechanism; this port's
-    /// click-through instead comes from the WS_EX_TRANSPARENT poll above), kept anyway so the panel
-    /// reads identically to the WPF reference's own screenshot-verified look.</summary>
+    /// <summary>The band's hit fill, the inner fill while Shift/Ctrl is held, and the snip overlay's
+    /// selection frame (Core SelectionFrame) in the band, outside the recorded pixels.</summary>
     private sealed class OutlineElement : Control
     {
-        private const double DotThicknessDip = 1.5;
-        private const double DotShadowOffsetDip = 1.0;
-
-        private static readonly IBrush s_bandFill = new SolidColorBrush(Color.FromArgb(0x08, 0xFF, 0xFF, 0xFF));
-        private static readonly IBrush s_innerTint = new SolidColorBrush(Color.FromArgb(0x12, 0xFF, 0xFF, 0xFF));
-        private static readonly Pen s_dotShadowPen = new(new SolidColorBrush(Color.FromArgb(0xA0, 0x00, 0x00, 0x00)), DotThicknessDip)
-        {
-            LineCap = PenLineCap.Round,
-            DashStyle = new DashStyle(new double[] { 0, 2.2 }, 0),
-        };
-        private static readonly Pen s_dotPen = new(new SolidColorBrush(Color.FromArgb(0xFF, 0x88, 0x8C, 0x90)), DotThicknessDip)
-        {
-            LineCap = PenLineCap.Round,
-            DashStyle = new DashStyle(new double[] { 0, 2.2 }, 0),
-        };
+        // macOS needs a visible-enough alpha for the window server to route clicks to the band.
+        private static readonly IBrush s_hitFill = SelectionFrameRenderer.Brush(
+            OperatingSystem.IsMacOS() ? SelectionFrame.MacHitFillArgb : SelectionFrame.HitFillArgb);
+        private static readonly IBrush s_moveTint = SelectionFrameRenderer.Brush(SelectionFrame.MoveTintArgb);
 
         public RectPhysical Selection { get; set; }
-        public bool ShowInnerTint { get; set; }
+        public int BandPx { get; set; }
+        public bool Setup { get; set; }
+        /// <summary>Shift/Ctrl held: paint the inner (move tint in Setup, hit fill during a take).</summary>
+        public bool InnerHeld { get; set; }
 
         public override void Render(DrawingContext dc)
         {
@@ -454,19 +486,38 @@ public sealed class RegionOutline : Window
 
             var full = new RectangleGeometry(new Rect(0, 0, outerW, outerH));
             var hole = new RectangleGeometry(new Rect(band, band, innerW, innerH));
-            dc.DrawGeometry(s_bandFill, null, new CombinedGeometry(GeometryCombineMode.Exclude, full, hole));
-            if (ShowInnerTint)
+            dc.DrawGeometry(s_hitFill, null, new CombinedGeometry(GeometryCombineMode.Exclude, full, hole));
+            // Linux hit-tests by input shape, so during a take nothing is painted over recorded pixels.
+            if (InnerHeld && (Setup || !OperatingSystem.IsLinux()))
             {
-                dc.DrawRectangle(s_innerTint, null, new Rect(band, band, innerW, innerH));
+                dc.DrawRectangle(Setup ? s_moveTint : s_hitFill, null, new Rect(band, band, innerW, innerH));
             }
 
-            double half = DotThicknessDip / 2;
-            var lineRect = new Rect(band - half, band - half, innerW + DotThicknessDip, innerH + DotThicknessDip);
-            double shadowInset = half + DotShadowOffsetDip;
-            var shadowRect = new Rect(
-                band - shadowInset, band - shadowInset, innerW + shadowInset * 2, innerH + shadowInset * 2);
-            dc.DrawRectangle(null, s_dotShadowPen, shadowRect);
-            dc.DrawRectangle(null, s_dotPen, lineRect);
+            var local = RectPhysical.FromSize(BandPx, BandPx, Selection.Width, Selection.Height);
+            SelectionFrameRenderer.Draw(dc, SelectionFrame.Compute(local, scale), scale, scale);
+        }
+    }
+
+    /// <summary>Global Shift/Ctrl state on macOS without keyboard focus.</summary>
+    private static class MacModifiers
+    {
+        private const ulong FlagShift = 0x00020000;
+        private const ulong FlagControl = 0x00040000;
+        private const int CombinedSessionState = 0;
+
+        [DllImport("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")]
+        private static extern ulong CGEventSourceFlagsState(int stateId);
+
+        public static bool ShiftOrControlHeld()
+        {
+            try
+            {
+                return (CGEventSourceFlagsState(CombinedSessionState) & (FlagShift | FlagControl)) != 0;
+            }
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+            {
+                return false;
+            }
         }
     }
 

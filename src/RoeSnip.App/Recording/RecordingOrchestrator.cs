@@ -16,7 +16,7 @@ using RoeSnip.Core.Sharing;
 
 namespace RoeSnip.App.Recording;
 
-/// <summary>Owns the UI layer of ONE recording (item 21): the RecordingChrome HUD, the (Windows-only)
+/// <summary>Owns the UI layer of ONE recording (item 21): the RecordingChrome HUD, the
 /// RegionOutline, the elapsed-time ticker, and the Sharing/* integration - everything
 /// RecordingController.RecordingSession (item 20, pure state-machine/encoder logic) deliberately has
 /// no reference to. Wired into AppComposition.StartRecording via [ModuleInitializer], the same pattern
@@ -151,6 +151,42 @@ public sealed class RecordingOrchestrator
 
         _chrome.Show();
         _outline?.Show();
+
+        _screenLayout = ScreenLayout();
+        _chrome.Screens.Changed += OnScreensChanged;
+    }
+
+    // Display-change safety net (WPF: SystemEvents.DisplaySettingsChanged force-stops a take): a
+    // monitor added, removed, moved or rescaled mid-take stops it into review, keeping the take.
+    private string _screenLayout = string.Empty;
+
+    private string ScreenLayout()
+    {
+        var parts = new System.Collections.Generic.List<string>();
+        foreach (var s in _chrome.Screens.All)
+        {
+            parts.Add($"{s.Bounds.X},{s.Bounds.Y},{s.Bounds.Width},{s.Bounds.Height}@{s.Scaling:0.###}");
+        }
+        parts.Sort(StringComparer.Ordinal);
+        return string.Join(";", parts);
+    }
+
+    private void OnScreensChanged(object? sender, EventArgs e)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            string layout = ScreenLayout();
+            if (layout == _screenLayout || !ReferenceEquals(s_active, this))
+            {
+                return;
+            }
+            _screenLayout = layout;
+            if (_session.IsCapturing)
+            {
+                FileLog.Write($"RoeSnip: display layout changed while recording ({layout}); stopping the take into review");
+                _session.StopCaptureToReview();
+            }
+        });
     }
 
     private void OnPhaseChanged(RecordingSession.RecordingSessionPhase phase)
@@ -202,6 +238,7 @@ public sealed class RecordingOrchestrator
     private void OnEnded()
     {
         _elapsedTimer.Stop();
+        _chrome.Screens.Changed -= OnScreensChanged;
         DisposeReviewCopyHook(); // a system-wide keyboard hook must never outlive its session
         _chrome.CloseChrome();
         _outline?.CloseOutline();
