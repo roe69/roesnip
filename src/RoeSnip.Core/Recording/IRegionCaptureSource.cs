@@ -60,6 +60,19 @@ public interface IRegionCaptureSource : IDisposable
 
     /// <summary>Stops producing frames and completes <see cref="Frames"/>. Idempotent.</summary>
     void Stop();
+
+    /// <summary>Spanning takes: a source whose first captured frame can stay unread until a second
+    /// one arrives (the Windows staging ring) pushes it out now, so a static monitor's part of the
+    /// canvas is not left black. True when a frame was queued.</summary>
+    bool TryFlushPendingInitialFrame() => false;
+}
+
+/// <summary>Where the pointer is (hotspot, virtual-desktop physical px) and what it looks like, for
+/// a source whose frames carry no cursor. Read only from the owning source's capture thread.</summary>
+public interface IPointerSpriteSource : IDisposable
+{
+    /// <summary>False when the pointer cannot be read right now (the frame then has no cursor).</summary>
+    bool TryRead(out CursorSprite sprite, out int x, out int y);
 }
 
 /// <summary>Selects the <see cref="IRegionCaptureSource"/> implementation for the OS actually
