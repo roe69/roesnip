@@ -2106,7 +2106,23 @@ public sealed class TrayApp : ITrayNotifier
                 Menu = menu,
                 IsVisible = true,
             };
-            _trayIcon.Clicked += (_, _) => TriggerCapture();
+            if (OperatingSystem.IsWindows())
+            {
+                // Windows: capture on a double-click like the WPF NotifyIcon; Avalonia raises
+                // Clicked per button-up. macOS/Linux keep their single-click convention.
+                var doubleClick = new TrayDoubleClick((int)GetDoubleClickTime());
+                _trayIcon.Clicked += (_, _) =>
+                {
+                    if (doubleClick.Click(Environment.TickCount64))
+                    {
+                        TriggerCapture();
+                    }
+                };
+            }
+            else
+            {
+                _trayIcon.Clicked += (_, _) => TriggerCapture();
+            }
 
             TrayIcon.SetIcons(Application.Current!, new TrayIcons { _trayIcon });
         }
@@ -2131,6 +2147,9 @@ public sealed class TrayApp : ITrayNotifier
     private static readonly Lazy<WindowIcon> s_appIcon = new(() => LoadBundledIcon() ?? CreateTrayIconImage());
 
     private static WindowIcon AppIcon => s_appIcon.Value;
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDoubleClickTime();
 
     private static WindowIcon? LoadBundledIcon()
     {
