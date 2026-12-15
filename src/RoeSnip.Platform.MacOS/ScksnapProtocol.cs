@@ -12,6 +12,10 @@ public sealed record ScksnapMessage(uint Id, byte Status, byte[] Payload, IReadO
     public string Text => Encoding.UTF8.GetString(Payload);
 }
 
+/// <summary>Cursor reply: the pointer hotspot in the asked display's pixels, whether it is on that
+/// display, the image hash and, when it changed, the image.</summary>
+public readonly record struct ScksnapCursor(bool OnDisplay, int X, int Y, uint Hash, CursorSprite? Sprite);
+
 /// <summary>Stop reply: what the helper wrote into the MP4.</summary>
 public readonly record struct ScksnapStopSummary(uint VideoFrames, uint DroppedFrames, uint DurationMs);
 
@@ -33,6 +37,10 @@ public static class ScksnapProtocol
     public const byte OpSetOrigin = 8;
     public const byte OpPing = 9;
     public const byte OpQuit = 10;
+    public const byte OpCursor = 11;
+
+    public const byte CursorOnDisplay = 1;
+    public const byte CursorImageFollows = 2;
 
     public const byte StatusOk = 0;
     public const byte StatusFailure = 1;
@@ -125,6 +133,46 @@ public static class ScksnapProtocol
         BinaryPrimitives.WriteInt32LittleEndian(bytes, x);
         BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(4), y);
         return bytes;
+    }
+
+    public static byte[] EncodeCursor(uint displayId, uint knownHash)
+    {
+        var bytes = new byte[8];
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes, displayId);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(4), knownHash);
+        return bytes;
+    }
+
+    /// <summary>Cursor reply. <see cref="ScksnapCursor.Sprite"/> is null when the helper left the
+    /// image out (its hash equals the one asked with, so the caller's cached sprite is current).</summary>
+    public static ScksnapCursor ParseCursor(ReadOnlySpan<byte> payload)
+    {
+        if (payload.Length < 13)
+        {
+            throw new CaptureException($"scksnap cursor reply is {payload.Length} bytes, expected at least 13.");
+        }
+        byte flags = payload[0];
+        int x = BinaryPrimitives.ReadInt32LittleEndian(payload[1..]);
+        int y = BinaryPrimitives.ReadInt32LittleEndian(payload[5..]);
+        uint hash = BinaryPrimitives.ReadUInt32LittleEndian(payload[9..]);
+        CursorSprite? sprite = null;
+        if ((flags & CursorImageFollows) != 0)
+        {
+            if (payload.Length < 21)
+            {
+                throw new CaptureException("scksnap cursor reply is missing its image header.");
+            }
+            int w = BinaryPrimitives.ReadUInt16LittleEndian(payload[13..]);
+            int h = BinaryPrimitives.ReadUInt16LittleEndian(payload[15..]);
+            int hotX = BinaryPrimitives.ReadUInt16LittleEndian(payload[17..]);
+            int hotY = BinaryPrimitives.ReadUInt16LittleEndian(payload[19..]);
+            if (w <= 0 || h <= 0 || payload.Length < 21 + w * h * 4)
+            {
+                throw new CaptureException($"scksnap cursor image {w}x{h} does not fit its {payload.Length}-byte reply.");
+            }
+            sprite = new CursorSprite(w, h, hotX, hotY, payload.Slice(21, w * h * 4).ToArray());
+        }
+        return new ScksnapCursor((flags & CursorOnDisplay) != 0, x, y, hash, sprite);
     }
 
     public static ScksnapStopSummary ParseStop(ReadOnlySpan<byte> payload)

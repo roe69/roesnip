@@ -352,6 +352,19 @@ public sealed class ScksnapServer
         return frames[0];
     }
 
+    /// <summary>The pointer on one display (GIF takes draw it; the snapshot streams carry none).
+    /// Null when the helper cannot answer (an older helper says bad request) - record without it.</summary>
+    public ScksnapCursor? ReadCursor(uint displayId, uint knownHash)
+    {
+        var reply = Send(ScksnapProtocol.OpCursor, ScksnapProtocol.EncodeCursor(displayId, knownHash), TimeSpan.FromSeconds(1));
+        if (reply.Status != ScksnapProtocol.StatusOk)
+        {
+            FileLog.Write($"RoeSnip: scksnap cursor unavailable (status {reply.Status}): {reply.Text}");
+            return null;
+        }
+        return ScksnapProtocol.ParseCursor(reply.Payload);
+    }
+
     public static void ThrowIfTccDenied(ScksnapMessage reply)
     {
         if (reply.Status == ScksnapProtocol.StatusTccDenied)

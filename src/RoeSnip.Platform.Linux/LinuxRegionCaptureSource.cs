@@ -244,7 +244,15 @@ file static class ModuleInit
 #pragma warning disable CA2255
     [System.Runtime.CompilerServices.ModuleInitializer]
 #pragma warning restore CA2255
-    internal static void Init() => RegionCaptureSourceRegistry.Register(
-        () => OperatingSystem.IsLinux() && ScreenCastSession.IsWaylandSession,
-        (monitor, selectionPx, targetFps) => LinuxRegionCaptureSource.Create(monitor, selectionPx, targetFps));
+    internal static void Init()
+    {
+        RegionCaptureSourceRegistry.Register(
+            () => OperatingSystem.IsLinux() && ScreenCastSession.IsWaylandSession,
+            (monitor, selectionPx, targetFps) => LinuxRegionCaptureSource.Create(monitor, selectionPx, targetFps));
+        // X11 session: XGetImage frames have no pointer; XFixes supplies it.
+        RegionCaptureSourceRegistry.Register(
+            () => OperatingSystem.IsLinux() && !ScreenCastSession.IsWaylandSession,
+            (monitor, selectionPx, targetFps) => new PolledRegionCaptureSource(monitor, selectionPx, targetFps,
+                OperatingSystem.IsLinux() ? X11CursorImage.TryOpen() : null));
+    }
 }

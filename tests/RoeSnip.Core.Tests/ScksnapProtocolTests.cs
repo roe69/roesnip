@@ -187,4 +187,55 @@ public class ScksnapProtocolTests
         BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(8), 10_000);
         Assert.Equal(new ScksnapStopSummary(300, 2, 10_000), ScksnapProtocol.ParseStop(payload));
     }
+
+    [Fact]
+    public void EncodeCursor_IsDisplayThenKnownHash()
+    {
+        var bytes = ScksnapProtocol.EncodeCursor(69733248, 0xDEADBEEF);
+        Assert.Equal(69733248u, BinaryPrimitives.ReadUInt32LittleEndian(bytes));
+        Assert.Equal(0xDEADBEEFu, BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(4)));
+    }
+
+    [Fact]
+    public void ParseCursor_WithImage_ReadsPositionHotspotAndPixels()
+    {
+        var payload = new byte[21 + 2 * 1 * 4];
+        payload[0] = ScksnapProtocol.CursorOnDisplay | ScksnapProtocol.CursorImageFollows;
+        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(1), 640);
+        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(5), -3);
+        BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(9), 77);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(13), 2);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(15), 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(17), 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(19), 0);
+        payload[21 + 6] = 200; // second pixel, R
+
+        var cursor = ScksnapProtocol.ParseCursor(payload);
+        Assert.True(cursor.OnDisplay);
+        Assert.Equal((640, -3, 77u), (cursor.X, cursor.Y, cursor.Hash));
+        Assert.NotNull(cursor.Sprite);
+        Assert.Equal((2, 1, 1, 0), (cursor.Sprite!.Width, cursor.Sprite.Height, cursor.Sprite.HotspotX, cursor.Sprite.HotspotY));
+        Assert.Equal(200, cursor.Sprite.Bgra[6]);
+    }
+
+    [Fact]
+    public void ParseCursor_UnchangedImage_HasNoSprite()
+    {
+        var payload = new byte[13];
+        BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(9), 5);
+        var cursor = ScksnapProtocol.ParseCursor(payload);
+        Assert.False(cursor.OnDisplay);
+        Assert.Null(cursor.Sprite);
+        Assert.Equal(5u, cursor.Hash);
+    }
+
+    [Fact]
+    public void ParseCursor_TruncatedImage_Throws()
+    {
+        var payload = new byte[21];
+        payload[0] = ScksnapProtocol.CursorImageFollows;
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(13), 4);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(15), 4);
+        Assert.Throws<CaptureException>(() => ScksnapProtocol.ParseCursor(payload));
+    }
 }

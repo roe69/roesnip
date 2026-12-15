@@ -172,9 +172,14 @@ public sealed class MacRegionCaptureSource : IRegionCaptureSource
         }
     }
 
-    /// <summary>GIF: region crops of the kept-open stream frame (no cursor, like a snip).</summary>
+    /// <summary>GIF: region crops of the kept-open stream frame (cursor-free, like a snip) with the
+    /// pointer drawn in from the helper's cursor reply; a pointer-only move emits a frame too.</summary>
     private void GifPumpLoop()
     {
+        CursorSprite? sprite = null;
+        uint spriteHash = 0;
+        bool cursorAvailable = true; // off for the take once the helper cannot answer
+        (bool, int, int, uint) lastCursor = default;
         // Frames are judged and stamped on when the stream frame arrived in the helper (now - AgeMs),
         // not the poll time. A round trip is asked for only once the next frame can be due.
         var schedule = new PresentedFrameSchedule(_targetFps, Stopwatch.Frequency);
@@ -219,7 +224,27 @@ public sealed class MacRegionCaptureSource : IRegionCaptureSource
                 Thread.Sleep(pollMs);
                 continue;
             }
-            if ((raw.Sequence == lastSequence && packed == lastPacked) || raw.Width != _width || raw.Height != _height)
+            ScksnapCursor? cursor = null;
+            if (cursorAvailable)
+            {
+                try
+                {
+                    cursor = _server.ReadCursor(_displayId, spriteHash);
+                }
+                catch (Exception ex) when (ex is IOException or TimeoutException or ScksnapUnavailableException or CaptureException)
+                {
+                    FileLog.Write($"RoeSnip: scksnap cursor read failed: {ex.Message}");
+                }
+                cursorAvailable = cursor is not null;
+                if (cursor is { Sprite: { } fresh } c)
+                {
+                    sprite = fresh;
+                    spriteHash = c.Hash;
+                }
+            }
+            var cursorKey = cursor is { } k ? (k.OnDisplay, k.X - left, k.Y - top, k.Hash) : default;
+            bool cursorMoved = cursorKey != lastCursor;
+            if ((raw.Sequence == lastSequence && packed == lastPacked && !cursorMoved) || raw.Width != _width || raw.Height != _height)
             {
                 Thread.Sleep(idleMs);
                 continue;
@@ -250,7 +275,8 @@ public sealed class MacRegionCaptureSource : IRegionCaptureSource
                 schedule.Observe(arrived, now, frames, change);
                 seenSequence = raw.Sequence;
             }
-            bool moved = packed != lastPacked;
+            // A region or pointer-only move is new content now (stamped 0 = now).
+            bool moved = packed != lastPacked || (raw.Sequence == lastSequence && cursorMoved);
             long presented = moved ? 0 : arrived;
             if (!schedule.IsDue(presented, now))
             {
@@ -260,9 +286,15 @@ public sealed class MacRegionCaptureSource : IRegionCaptureSource
             long stamp = schedule.Accept(presented, now, sourceFrame: !moved);
             lastSequence = raw.Sequence;
             lastPacked = packed;
+            lastCursor = cursorKey;
             CapturedFrame frame;
             try
             {
+                if (cursor is { OnDisplay: true } on && sprite is not null)
+                {
+                    CursorCompositor.Draw(raw.Pixels, raw.FormatCode == 1 ? FrameFormat.Fp16ScRgb : FrameFormat.Bgra8Srgb,
+                        raw.Width, raw.Height, raw.Stride, 1.0, sprite, on.X - left, on.Y - top);
+                }
                 frame = MacCaptureBackend.ToCapturedFrame(raw, _monitor);
             }
             catch (CaptureException ex)
@@ -458,7 +490,8 @@ file static class ModuleInit
         RecordingCapabilitiesRegistry.Register(
             () => OperatingSystem.IsMacOS(),
             () => ScksnapServer.Shared.EnsureRunning()
-                ? new RecordingCapabilities(SupportsMp4: true, SupportsMicrophone: true, SupportsLoopback: true)
+                ? new RecordingCapabilities(SupportsMp4: true, SupportsMicrophone: true, SupportsLoopback: true,
+                    Mp4AcrossMonitors: false) // one SCK stream per take; docs/parity.md says what the helper needs
                 : RecordingCapabilities.None);
     }
 }
