@@ -182,6 +182,7 @@ public sealed class MacRegionCaptureSource : IRegionCaptureSource
         int idleMs = Math.Max(pollMs, 1000 / _targetFps); // the screen did not change: the old poll rate
         ulong lastSequence = ulong.MaxValue; // last frame taken
         ulong seenSequence = ulong.MaxValue; // last frame fed to the cadence estimate
+        ulong lastChange = 0;                // newest frame known to have changed the crop
         long lastPacked = long.MinValue;
         int failures = 0;
         FileLog.Write($"RoeSnip: GIF recording from the scksnap stream, region {_width}x{_height} on {_monitor.DeviceName}");
@@ -227,9 +228,26 @@ public sealed class MacRegionCaptureSource : IRegionCaptureSource
             long arrived = now - raw.AgeMs * Stopwatch.Frequency / 1000;
             if (raw.Sequence != seenSequence)
             {
-                int frames = seenSequence == ulong.MaxValue || raw.Sequence <= seenSequence
-                    ? 1 : (int)Math.Min(raw.Sequence - seenSequence, 1000UL);
-                schedule.Observe(arrived, now, frames);
+                bool continuous = seenSequence != ulong.MaxValue && raw.Sequence > seenSequence;
+                int frames = continuous ? (int)Math.Min(raw.Sequence - seenSequence, 1000UL) : 1;
+                // The helper names the newest frame whose dirty rects touched the crop (0 = unknown).
+                var change = RegionChange.Unknown;
+                if (raw.ChangeSequence > 0)
+                {
+                    change = raw.ChangeSequence > lastChange ? RegionChange.Changed : RegionChange.Unchanged;
+                    if (change == RegionChange.Changed && continuous && raw.ChangeSequence > seenSequence
+                        && raw.ChangeSequence < raw.Sequence)
+                    {
+                        // It changed on a frame between polls: note that frame at its own time.
+                        long changedAt = now - raw.ChangeAgeMs * Stopwatch.Frequency / 1000;
+                        schedule.Observe(changedAt, now, (int)Math.Min(raw.ChangeSequence - seenSequence, 1000UL),
+                            RegionChange.Changed);
+                        frames = (int)Math.Min(raw.Sequence - raw.ChangeSequence, 1000UL);
+                        change = RegionChange.Unchanged;
+                    }
+                    lastChange = Math.Max(lastChange, raw.ChangeSequence);
+                }
+                schedule.Observe(arrived, now, frames, change);
                 seenSequence = raw.Sequence;
             }
             bool moved = packed != lastPacked;

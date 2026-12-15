@@ -14,6 +14,10 @@ internal interface IScreenCastStream : IDisposable
     /// <summary>Bumped for every new frame; lets the recorder skip unchanged frames.</summary>
     long Sequence { get; }
 
+    /// <summary>Per-frame pts and region damage for the recorder (every buffer, also those never
+    /// read); null when the consumer sees no buffer metadata (the gst pipeline).</summary>
+    RoeSnip.Core.Recording.FrameNoteLog? Notes { get; }
+
     /// <summary>CLOCK_MONOTONIC ns the newest frame was presented at (mutter's Header meta pts, else
     /// its arrival); 0 before the first frame.</summary>
     long PresentedNs { get; }

@@ -6,7 +6,7 @@ namespace RoeSnip.Core.Recording;
 /// <summary>Per-take pacing numbers for the stop log line: frames emitted, duplicates dropped, the
 /// interval between emitted frames' media timestamps (100 ns) with its spread, and the source
 /// cadence the capture side reported (<see cref="SourcePacing"/>: frames seen, interval, lock N,
-/// gaps over 1.5 source intervals). Intervals over 1.5x the target are counted; a static screen
+/// gaps over 1.5 source intervals, region content changes, their interval and the lock basis). Intervals over 1.5x the target are counted; a static screen
 /// makes long intervals too, so read them with the take's content in mind. Encoder thread only,
 /// allocation-free until <see cref="Summary"/>.</summary>
 public struct RecordingPacingStats
@@ -89,11 +89,18 @@ public struct RecordingPacingStats
         }
         else
         {
-            string lockText = _source.LockN > 0 && _source.IntervalMs > 0
-                ? string.Format(inv, "lock every {0} ({1:0.0} fps)", _source.LockN, 1000.0 / (_source.IntervalMs * _source.LockN))
+            double basisMs = _source.Basis == LockBasis.Content ? _source.ContentIntervalMs : _source.IntervalMs;
+            string lockText = _source.LockN > 0 && basisMs > 0
+                ? string.Format(inv, "lock every {0}{1} ({2:0.0} fps)", _source.LockN,
+                    _source.Basis == LockBasis.Content ? " content change(s)" : "", 1000.0 / (basisMs * _source.LockN))
                 : "unlocked";
             source = string.Format(inv, "source {0} frame(s), interval {1:0.00} ms, {2}, {3} gap(s)",
                 _source.FramesSeen, _source.IntervalMs, lockText, _source.Gaps);
+            source += _source.ContentKnown
+                ? string.Format(inv, "; content {0} change(s), interval {1:0.00} ms, lock basis {2}",
+                    _source.ContentChanges, _source.ContentIntervalMs,
+                    _source.Basis switch { LockBasis.Content => "content", LockBasis.Stream => "stream", _ => "none" })
+                : _source.LockN > 0 ? "; content not reported, lock basis stream" : "; content not reported";
         }
         return $"recording pacing: {_emitted} frame(s) emitted, {_duplicates} duplicate(s) dropped, {intervals} (target {_targetFps} fps); {source}";
     }

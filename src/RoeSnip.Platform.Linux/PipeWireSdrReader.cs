@@ -177,6 +177,8 @@ internal sealed unsafe class ShmScreenCastStream : IScreenCastStream
     public long Sequence => _frames.Sequence;
     public long PresentedNs => Volatile.Read(ref _presentedNs);
     private long _presentedNs; // of the frame in _pixels, written under _gate
+    private readonly RoeSnip.Core.Recording.FrameNoteLog _notes = new();
+    public RoeSnip.Core.Recording.FrameNoteLog? Notes => _notes;
 
     internal ShmScreenCastStream(PipeWireSdrReader owner, ScreenCastStreamGeometry geometry)
     {
@@ -287,18 +289,22 @@ internal sealed unsafe class ShmScreenCastStream : IScreenCastStream
                 n._formatOk = true;
             }
             // Header + Cursor meta ride on the first consumer's params, as pipewiresrc asks for them.
+            // VideoDamage tells the recorder which frames changed its region (FrameNoteLog).
             byte[] buffers = SpaPod.ShmBuffersParam();
             byte[] header = SpaPod.MetaParam(SpaPod.MetaHeader, SpaPod.MetaHeaderSize);
             byte[] cursor = SpaPod.CursorMetaParam(384);
+            byte[] damage = SpaPod.MetaParam(SpaDamageMeta.MetaType, SpaDamageMeta.RegionSize * SpaDamageMeta.MaxRegions);
             fixed (byte* bp = buffers)
             fixed (byte* hp = header)
             fixed (byte* cp = cursor)
+            fixed (byte* dp = damage)
             {
-                IntPtr* list = stackalloc IntPtr[3];
+                IntPtr* list = stackalloc IntPtr[4];
                 list[0] = (IntPtr)bp;
                 list[1] = (IntPtr)hp;
                 list[2] = (IntPtr)cp;
-                pw_stream_update_params(n._stream, list, 3);
+                list[3] = (IntPtr)dp;
+                pw_stream_update_params(n._stream, list, 4);
             }
             FileLog.Write($"RoeSnip: 8-bit stream node {n.Geometry.NodeId} negotiated {(f.Format == SpaPod.VideoBGRx ? "BGRx" : "BGRA")} {f.Width}x{f.Height}");
             n.Negotiated.Set();
@@ -321,6 +327,7 @@ internal sealed unsafe class ShmScreenCastStream : IScreenCastStream
             {
                 if (n.HasPixels(*(IntPtr*)b))
                 {
+                    n.NoteFrame(*(IntPtr*)b);
                     if (last != IntPtr.Zero) pw_stream_queue_buffer(n._stream, last);
                     last = b;
                 }
@@ -348,6 +355,20 @@ internal sealed unsafe class ShmScreenCastStream : IScreenCastStream
         if (d == null) return false;
         byte* chunk = *(byte**)(d + 32);
         return chunk != null && *(uint*)(chunk + 4) != 0 && (*(int*)(chunk + 12) & 2) == 0; // 2 = corrupted
+    }
+
+    private void NoteFrame(IntPtr spaBuffer)
+    {
+        if (!_notes.Watching) return;
+        long ptsNs = SpaFrameClock.HeaderPts(spaBuffer);
+        if (ptsNs > 0 && ptsNs < Volatile.Read(ref _minPtsNs)) return; // queued before the wake
+        int w, h;
+        lock (_gate)
+        {
+            w = _format.Width;
+            h = _format.Height;
+        }
+        SpaFrameClock.Note(_notes, spaBuffer, ptsNs > 0 ? ptsNs : SpaFrameClock.NowNs(), w, h);
     }
 
     private void Store(IntPtr spaBuffer)

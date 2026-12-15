@@ -28,6 +28,7 @@ internal sealed unsafe class ScreenCastStream : IScreenCastStream
 
     /// <summary>Bumped for every new sample; lets the recorder skip unchanged frames.</summary>
     public long Sequence => _frames.Sequence;
+    public RoeSnip.Core.Recording.FrameNoteLog? Notes => null; // pipewiresrc passes no buffer meta
 
     /// <summary>Arrival of the newest sample (pipewiresrc passes no compositor clock).</summary>
     public long PresentedNs => Volatile.Read(ref _presentedNs);

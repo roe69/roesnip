@@ -1,4 +1,6 @@
 using System.Runtime.InteropServices;
+using RoeSnip.Core.Capture;
+using RoeSnip.Core.Recording;
 
 namespace RoeSnip.Platform.Linux;
 
@@ -26,6 +28,26 @@ internal static unsafe class SpaFrameClock
             return h == null ? 0 : *(long*)(h + 8);
         }
         return 0;
+    }
+
+    /// <summary>Notes a video buffer for the recorder: its pts and its SPA_META_VideoDamage regions
+    /// (absent meta = change unknown). Cheap no-op while nothing records.</summary>
+    public static void Note(FrameNoteLog notes, IntPtr spaBuffer, long presentedNs, int bufferWidth, int bufferHeight)
+    {
+        if (!notes.Watching) return;
+        uint count = *(uint*)spaBuffer;
+        byte* metas = *(byte**)((byte*)spaBuffer + 8);
+        for (uint i = 0; metas != null && i < count; i++)
+        {
+            byte* m = metas + i * 16;
+            if (*(uint*)m != SpaDamageMeta.MetaType) continue;
+            byte* data = *(byte**)(m + 8);
+            if (data == null) break;
+            notes.Add(presentedNs, new ReadOnlySpan<byte>(data, (int)Math.Min(*(uint*)(m + 4), 4096u)), true,
+                bufferWidth, bufferHeight);
+            return;
+        }
+        notes.Add(presentedNs, default, false, bufferWidth, bufferHeight);
     }
 }
 

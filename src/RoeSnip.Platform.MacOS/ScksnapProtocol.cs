@@ -216,13 +216,13 @@ public static class ScksnapProtocol
     private readonly record struct FrameHeader(
         uint HeaderSize, uint FormatCode, int Width, int Height, int Stride, uint DisplayId,
         RectPhysical Bounds, double Scale, double EdrHeadroom, bool IsPrimary,
-        uint Source, uint AgeMs, ulong Sequence)
+        uint Source, uint AgeMs, ulong Sequence, ulong ChangeSequence, uint ChangeAgeMs)
     {
         public long PixelBytes => (long)Stride * Height;
 
         public ScksnapFrame ToFrame(byte[] pixels) => new(
             FormatCode, Width, Height, Stride, DisplayId, Bounds, Scale, EdrHeadroom, IsPrimary, pixels,
-            Source, AgeMs, Sequence);
+            Source, AgeMs, Sequence, ChangeSequence, ChangeAgeMs);
     }
 
     private static FrameHeader ParseHeader(ReadOnlySpan<byte> span, uint totalSize, string what)
@@ -264,7 +264,9 @@ public static class ScksnapProtocol
             BinaryPrimitives.ReadUInt32LittleEndian(span[64..]) != 0,
             BinaryPrimitives.ReadUInt32LittleEndian(span[68..]),
             BinaryPrimitives.ReadUInt32LittleEndian(span[72..]),
-            BinaryPrimitives.ReadUInt64LittleEndian(span[76..]));
+            BinaryPrimitives.ReadUInt64LittleEndian(span[76..]),
+            BinaryPrimitives.ReadUInt64LittleEndian(span[84..]),
+            BinaryPrimitives.ReadUInt32LittleEndian(span[92..]));
     }
 
     private static int ReadAtMost(Stream stream, Span<byte> buffer)

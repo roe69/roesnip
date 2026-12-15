@@ -41,6 +41,22 @@ struct StreamSnapshot {
     let pixelBuffer: CVPixelBuffer
     let ageNs: UInt64
     let sequence: UInt64
+    /// Newest frame whose dirty rects touched the watched crop (0 = unknown) and its age.
+    var changeSequence: UInt64 = 0
+    var changeAgeNs: UInt64 = 0
+}
+
+/// SCStreamFrameInfo.dirtyRects as CGRects (buffer pixels, top-left origin, like the crop); nil
+/// when the frame carries none.
+func dirtyRects(_ sampleBuffer: CMSampleBuffer) -> [CGRect]? {
+    guard let attachments = CMSampleBufferGetSampleAttachmentsArray(
+              sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+          let raw = attachments.first?[SCStreamFrameInfo.dirtyRects] as? [Any]
+    else { return nil }
+    return raw.compactMap { item in
+        guard let dict = item as? NSDictionary else { return nil }
+        return CGRect(dictionaryRepresentation: dict as CFDictionary)
+    }
 }
 
 final class DisplayStream: NSObject, SCStreamOutput, SCStreamDelegate {
@@ -57,6 +73,11 @@ final class DisplayStream: NSObject, SCStreamOutput, SCStreamDelegate {
     private var latestAtNs: UInt64 = 0
     private var sequence: UInt64 = 0
     private var deadReason: String?
+    // GIF recording: which frames changed the region it crops (the recorder's content cadence).
+    private var watchCrop: CGRect?
+    private var changeSequence: UInt64 = 0
+    private var changeAtNs: UInt64 = 0
+    private var dirtyKnown = true
 
     init(displayID: CGDirectDisplayID, width: Int, height: Int, hdr: Bool, excludesParent: Bool) {
         self.displayID = displayID
@@ -72,10 +93,32 @@ final class DisplayStream: NSObject, SCStreamOutput, SCStreamDelegate {
                 of type: SCStreamOutputType) {
         guard type == .screen, let pixelBuffer = completeFrame(sampleBuffer) else { return }
         let at = nowNs()
+        let dirty = dirtyRects(sampleBuffer)
         lock.lock()
         latest = pixelBuffer
         latestAtNs = at
         sequence &+= 1
+        if let crop = watchCrop {
+            if let rects = dirty {
+                if rects.contains(where: { $0.intersects(crop) }) {
+                    changeSequence = sequence
+                    changeAtNs = at
+                }
+            } else {
+                dirtyKnown = false
+            }
+        }
+        lock.unlock()
+    }
+
+    /// Starts (or moves) the watched crop; a new crop counts as changed at the newest frame.
+    func watch(_ crop: CGRect) {
+        lock.lock()
+        if watchCrop != crop {
+            watchCrop = crop
+            changeSequence = sequence
+            changeAtNs = latestAtNs
+        }
         lock.unlock()
     }
 
@@ -99,8 +142,13 @@ final class DisplayStream: NSObject, SCStreamOutput, SCStreamDelegate {
         defer { lock.unlock() }
         guard let pixelBuffer = latest, deadReason == nil else { return nil }
         let now = nowNs()
-        return StreamSnapshot(pixelBuffer: pixelBuffer,
+        var snapshot = StreamSnapshot(pixelBuffer: pixelBuffer,
             ageNs: now > latestAtNs ? now - latestAtNs : 0, sequence: sequence)
+        if watchCrop != nil && dirtyKnown && changeSequence > 0 {
+            snapshot.changeSequence = changeSequence
+            snapshot.changeAgeNs = now > changeAtNs ? now - changeAtNs : 0
+        }
+        return snapshot
     }
 
     func waitForFrame(seconds: Double) async -> StreamSnapshot? {
@@ -200,6 +248,7 @@ final class SnapshotStreams {
             }
         }
         guard let stream = streams[info.id] else { return nil }
+        if let crop = crop { stream.watch(crop) }
 
         guard let snapshot = await stream.waitForFrame(seconds: fresh ? firstFrameWait : 0) else {
             log("snapshot stream for display \(info.id) has no frame yet")
@@ -212,6 +261,10 @@ final class SnapshotStreams {
         frame.source = SOURCE_STREAM
         frame.ageMs = UInt32(min(snapshot.ageNs / 1_000_000, UInt64(UInt32.max)))
         frame.sequence = snapshot.sequence
+        if crop != nil {
+            frame.changeSequence = snapshot.changeSequence
+            frame.changeAgeMs = UInt32(min(snapshot.changeAgeNs / 1_000_000, UInt64(UInt32.max)))
+        }
         return frame
     }
 

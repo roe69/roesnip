@@ -219,6 +219,8 @@ internal sealed unsafe class HdrScreenCastStream : IScreenCastStream
     public long Sequence => _frames.Sequence;
     public long PresentedNs => Volatile.Read(ref _presentedNs);
     private long _presentedNs;
+    private readonly RoeSnip.Core.Recording.FrameNoteLog _notes = new();
+    public RoeSnip.Core.Recording.FrameNoteLog? Notes => _notes;
 
     /// <summary>The stream's buffer size once negotiated.</summary>
     public (int Width, int Height) BufferSize => (_format.Width, _format.Height);
@@ -370,18 +372,22 @@ internal sealed unsafe class HdrScreenCastStream : IScreenCastStream
             }
             // The Cursor meta rides on the buffers of the first consumer's params (the cursor reader
             // joins later), exactly as pipewiresrc asks for it on the 8-bit nodes.
+            // VideoDamage tells the recorder which frames changed its region (FrameNoteLog).
             byte[] buffers = SpaPod.DmaBufBuffersParam();
             byte[] header = SpaPod.MetaParam(SpaPod.MetaHeader, SpaPod.MetaHeaderSize);
             byte[] cursor = SpaPod.CursorMetaParam(384);
+            byte[] damage = SpaPod.MetaParam(SpaDamageMeta.MetaType, SpaDamageMeta.RegionSize * SpaDamageMeta.MaxRegions);
             fixed (byte* bp = buffers)
             fixed (byte* hp = header)
             fixed (byte* cp = cursor)
+            fixed (byte* dp = damage)
             {
-                IntPtr* list = stackalloc IntPtr[3];
+                IntPtr* list = stackalloc IntPtr[4];
                 list[0] = (IntPtr)bp;
                 list[1] = (IntPtr)hp;
                 list[2] = (IntPtr)cp;
-                pw_stream_update_params(n._stream, list, 3);
+                list[3] = (IntPtr)dp;
+                pw_stream_update_params(n._stream, list, 4);
             }
             FileLog.Write(n.Is8Bit
                 ? $"RoeSnip: 8-bit DMA-BUF stream node {n.Geometry.NodeId} negotiated BGRx {f.Width}x{f.Height}, modifier 0x{f.Modifier:X}"
@@ -395,22 +401,55 @@ internal sealed unsafe class HdrScreenCastStream : IScreenCastStream
         }
     }
 
+    /// <summary>Notes every video buffer of the batch, imports only the newest (each import ends in a
+    /// glFinish: importing a backlog one by one only made the newest frame later) and requeues all.</summary>
     private static void OnProcess(IntPtr data)
     {
         if (From(data) is not { } n || n._stream == IntPtr.Zero) return;
         try
         {
-            IntPtr b;
+            IntPtr last = IntPtr.Zero, b;
             while ((b = pw_stream_dequeue_buffer(n._stream)) != IntPtr.Zero)
             {
-                try { n.Import(*(IntPtr*)b); }
-                finally { pw_stream_queue_buffer(n._stream, b); }
+                IntPtr spa = *(IntPtr*)b;
+                if (n.IsVideo(spa))
+                {
+                    n.NoteFrame(spa);
+                    if (last != IntPtr.Zero) pw_stream_queue_buffer(n._stream, last);
+                    last = b;
+                }
+                else
+                {
+                    pw_stream_queue_buffer(n._stream, b); // cursor-only
+                }
             }
+            if (last == IntPtr.Zero) return;
+            try { n.Import(*(IntPtr*)last); }
+            finally { pw_stream_queue_buffer(n._stream, last); }
         }
         catch (Exception ex)
         {
             n.MarkDead("process: " + ex.Message);
         }
+    }
+
+    /// <summary>A DMA-BUF buffer with picture data (mutter sends cursor-only buffers with chunk size 0).</summary>
+    private bool IsVideo(IntPtr spaBuffer)
+    {
+        if (spaBuffer == IntPtr.Zero || *(uint*)((byte*)spaBuffer + 4) < 1) return false;
+        byte* d = *(byte**)((byte*)spaBuffer + 16);
+        if (d == null || *(uint*)d != SpaPod.DataDmaBuf) return false;
+        byte* chunk = *(byte**)(d + 32);
+        return chunk != null && *(uint*)(chunk + 4) != 0;
+    }
+
+    private void NoteFrame(IntPtr spaBuffer)
+    {
+        if (!_notes.Watching) return;
+        long ptsNs = SpaFrameClock.HeaderPts(spaBuffer);
+        if (ptsNs > 0 && ptsNs < Volatile.Read(ref _minPtsNs)) return; // queued before the wake
+        var (w, h) = BufferSize;
+        SpaFrameClock.Note(_notes, spaBuffer, ptsNs > 0 ? ptsNs : SpaFrameClock.NowNs(), w, h);
     }
 
     /// <summary>spa_buffer {n_metas, n_datas, metas*, datas*}; spa_data {type, flags, i64 fd,

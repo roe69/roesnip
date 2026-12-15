@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using RoeSnip.Core.Capture;
 using RoeSnip.Core.Imaging;
 using RoeSnip.Core.Recording;
 using Xunit;
@@ -198,13 +199,15 @@ public class PresentedFrameScheduleTests
     [InlineData(180.0)]
     public void MotionEnd_LastFrameIsTaken_AtItsOwnTime(double hz)
     {
-        // Motion stops at 501 ms: the final frame is not an Nth frame and nothing newer comes.
+        // Motion stops at 501 ms: the final frame is not an Nth frame and nothing newer comes. It is
+        // stamped at its own time, or half an interval after the previous frame if that is later.
         var src = new Source(hz, 900, stopAfterMs: 501, seed: 5);
         var s = new PresentedFrameSchedule(50, Ns);
         var frames = RunPolled(src, ref s, 900);
         Assert.True(s.LockN > 1);
         Assert.Equal(src.Pts[^1], frames[^1].Pts);
-        Assert.Equal(frames[^1].Pts - frames[0].Pts, frames[^1].Stamp - frames[0].Stamp);
+        long exact = frames[0].Stamp + frames[^1].Pts - frames[0].Pts;
+        Assert.Equal(Math.Max(exact, frames[^2].Stamp + 10 * Ms), frames[^1].Stamp);
     }
 
     [Fact]
@@ -249,9 +252,214 @@ public class PresentedFrameScheduleTests
             "recording pacing: 4 frame(s) emitted, 1 duplicate(s) dropped, interval min/avg/max 20.0/33.3/50.0 ms, sd 12.5 ms, 1 over 30.0 ms (target 50 fps); source not reported",
             stats.Summary());
         stats.Source(new SourcePacing(720, 5.5556, 4, 2));
-        Assert.EndsWith("; source 720 frame(s), interval 5.56 ms, lock every 4 (45.0 fps), 2 gap(s)", stats.Summary());
+        Assert.EndsWith("; source 720 frame(s), interval 5.56 ms, lock every 4 (45.0 fps), 2 gap(s); content not reported, lock basis stream", stats.Summary());
         stats.Source(new SourcePacing(30, 88.0, 0, 0));
-        Assert.EndsWith("; source 30 frame(s), interval 88.00 ms, unlocked, 0 gap(s)", stats.Summary());
+        Assert.EndsWith("; source 30 frame(s), interval 88.00 ms, unlocked, 0 gap(s); content not reported", stats.Summary());
+        stats.Source(new SourcePacing(900, 5.5556, 2, 0, 300, 16.6667, LockBasis.Content, true));
+        Assert.EndsWith("; source 900 frame(s), interval 5.56 ms, lock every 2 content change(s) (30.0 fps), 0 gap(s); " +
+            "content 300 change(s), interval 16.67 ms, lock basis content", stats.Summary());
+        stats.Source(new SourcePacing(900, 5.5556, 4, 0, 900, 5.5556, LockBasis.Stream, true));
+        Assert.EndsWith("; content 900 change(s), interval 5.56 ms, lock basis stream", stats.Summary());
+    }
+
+    // ---- Unseen frames and content cadence (the owner's 180 Hz GNOME measurements) ----
+
+    /// <summary>Case A: a window animating on every 180 Hz frame; 30% of the frames never reach the
+    /// recorder, in runs of one (the HDR import is slower than a frame). The fundamental still fits,
+    /// the lock engages at 4 and holds; a missed 4th frame takes the 5th.</summary>
+    [Theory]
+    [InlineData(1, RegionChange.Unknown)]
+    [InlineData(2, RegionChange.Unknown)]
+    [InlineData(1, RegionChange.Changed)]
+    [InlineData(3, RegionChange.Changed)]
+    public void UnseenFrames_StreamLockHoldsAtFour(int seed, RegionChange flag)
+    {
+        var rng = new Random(seed);
+        double period = Ns / 180.0;
+        var unseen = new HashSet<long>();
+        var s = new PresentedFrameSchedule(50, Ns);
+        var frames = new List<Emitted>();
+        bool prevUnseen = false;
+        int seen = 0;
+        for (long i = 1; i < 900; i++)
+        {
+            if (!prevUnseen && rng.NextDouble() < 0.3)
+            {
+                unseen.Add(i);
+                prevUnseen = true;
+                continue;
+            }
+            prevUnseen = false;
+            long pts = (long)Math.Round(i * period + (rng.NextDouble() * 2 - 1) * 0.2 * Ms);
+            long now = pts + 2 * Ms;
+            s.Observe(pts, now, 1, flag);
+            if (++seen > 100)
+            {
+                Assert.Equal(LockBasis.Stream, s.Basis);
+                Assert.Equal(4, s.LockN);
+            }
+            if (s.IsDue(pts, now)) frames.Add(new Emitted(s.Accept(pts, now), pts, i));
+        }
+        Assert.True(unseen.Count > 150);
+        Assert.InRange(s.SourceIntervalTicks, (long)(period - 0.2 * Ms), (long)(period + 0.2 * Ms));
+        for (int k = 30; k < frames.Count; k++)
+        {
+            long step = frames[k].Index - frames[k - 1].Index;
+            Assert.True(step == 4 || (step == 5 && unseen.Contains(frames[k - 1].Index + 4)),
+                $"step {step} after frame {frames[k - 1].Index}");
+            Assert.Equal(frames[k].Pts - frames[k - 1].Pts, frames[k].Stamp - frames[k - 1].Stamp);
+        }
+    }
+
+    /// <summary>Case B: a 180 Hz stream (the live wallpaper repaints every frame) whose recorded region
+    /// changes at 60 Hz, +-1 ms, 5% of the changes a stream frame late. A 50 fps GIF takes every 2nd
+    /// change (30 fps, two content steps per frame), a 60 fps MP4 every change.</summary>
+    [Theory]
+    [InlineData(50, 1)]
+    [InlineData(50, 2)]
+    [InlineData(50, 3)]
+    [InlineData(60, 1)]
+    [InlineData(60, 2)]
+    public void SixtyHzContentOn180HzStream_EvenContentSteps(int fps, int seed)
+    {
+        var rng = new Random(seed);
+        double period = Ns / 180.0, contentPeriod = Ns / 60.0;
+        var changes = new List<double>();
+        for (int j = 1; j * contentPeriod < 5000.0 * Ms; j++)
+        {
+            double t = j * contentPeriod + (rng.NextDouble() * 2 - 1) * Ms;
+            if (rng.NextDouble() < 0.05) t += period;
+            changes.Add(t);
+        }
+        changes.Sort();
+        var s = new PresentedFrameSchedule(fps, Ns);
+        var frames = new List<Emitted>(); // Index = content steps shown so far
+        int shown = 0;
+        for (long i = 1; i < 900; i++)
+        {
+            double ideal = i * period;
+            int before = shown;
+            while (shown < changes.Count && changes[shown] <= ideal) shown++;
+            long pts = (long)Math.Round(ideal + (rng.NextDouble() * 2 - 1) * 0.2 * Ms);
+            long now = pts + 2 * Ms;
+            s.Observe(pts, now, 1, shown > before ? RegionChange.Changed : RegionChange.Unchanged);
+            if (s.IsDue(pts, now)) frames.Add(new Emitted(s.Accept(pts, now), pts, shown));
+        }
+        int m = fps == 50 ? 2 : 1;
+        Assert.Equal(LockBasis.Content, s.Basis);
+        Assert.Equal(m, s.LockN);
+        Assert.InRange(s.ContentIntervalTicks, 15_500_000, 18 * Ms);
+        int even = 0, steps = 0;
+        for (int k = 25; k < frames.Count; k++)
+        {
+            steps++;
+            if (frames[k].Index - frames[k - 1].Index == m) even++;
+            Assert.True(frames[k].Stamp - frames[k - 1].Stamp >= Ns / fps / 2);
+        }
+        // GIF: every frame two steps. MP4: a late change right after an early one is under half an
+        // interval from it and waits for the next (one frame of two steps).
+        Assert.True(fps == 50 ? even == steps : even * 100 >= steps * 95, $"{even} of {steps} frames were {m} step(s)");
+    }
+
+    /// <summary>Case C: a damage-driven stream (only the recorded app paints) at 45-60 Hz, every frame
+    /// 3, 4 or 5 vsyncs of a 180 Hz monitor after the last: no cadence, the time grid. No emitted
+    /// interval under half the target interval, no change waits over two intervals, no frame skips
+    /// more than one change.</summary>
+    [Theory]
+    [InlineData(50, 1)]
+    [InlineData(50, 2)]
+    [InlineData(60, 3)]
+    public void DamageDrivenIrregularStream_NoPairsNoHoles(int fps, int seed)
+    {
+        var rng = new Random(seed);
+        double period = Ns / 180.0;
+        var pts = new List<long>();
+        for (long i = 0; i * period < 5000.0 * Ms;)
+        {
+            i += 3 + rng.Next(3);
+            pts.Add((long)Math.Round(i * period + (rng.NextDouble() * 2 - 1) * 0.2 * Ms));
+        }
+        var s = new PresentedFrameSchedule(fps, Ns);
+        var frames = new List<Emitted>(); // Index = position in pts
+        for (int n = 0; n < pts.Count; n++)
+        {
+            long now = pts[n] + 2 * Ms;
+            s.Observe(pts[n], now, 1, RegionChange.Changed);
+            if (s.IsDue(pts[n], now)) frames.Add(new Emitted(s.Accept(pts[n], now), pts[n], n));
+        }
+        Assert.NotEqual(LockBasis.Content, s.Basis); // every frame changes it: never slower than the stream
+        long interval = Ns / fps;
+        for (int k = 1; k < frames.Count; k++)
+        {
+            Assert.True(frames[k].Stamp - frames[k - 1].Stamp >= interval / 2);
+            Assert.True(frames[k].Index - frames[k - 1].Index <= 2);
+        }
+        int next = 0;
+        for (int n = 0; n < pts.Count; n++)
+        {
+            while (next < frames.Count && frames[next].Index < n) next++;
+            if (next < frames.Count) Assert.True(frames[next].Pts - pts[n] <= 2 * interval, $"change {n} waited");
+        }
+    }
+
+    [Fact]
+    public void CadenceEstimator_FitsTheFundamentalThroughSkippedBeats()
+    {
+        var c = new CadenceEstimator();
+        long[] pattern = { 1, 2, 1, 1, 2, 1, 3, 1 }; // beats per delta
+        for (int i = 0; i < 24; i++) c.Add(pattern[i % pattern.Length] * 5_555_556 + (i % 3 - 1) * 200_000, 1_500_000);
+        Assert.True(c.Steady);
+        Assert.InRange(c.Interval, 5_455_556, 5_655_556);
+
+        // 3, 4 or 5 vsyncs at random: multiples of one vsync, but almost never one beat.
+        var irregular = new CadenceEstimator();
+        var rng = new Random(4);
+        for (int i = 0; i < 24; i++) irregular.Add((3 + rng.Next(3)) * 5_555_556, 1_500_000);
+        Assert.False(irregular.Steady);
+    }
+
+    [Fact]
+    public void SpaDamageMeta_ClassifiesTheWatchedRegion()
+    {
+        var meta = new byte[SpaDamageMeta.RegionSize * 3];
+        static void Put(byte[] b, int at, int x, int y, uint w, uint h)
+        {
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(b.AsSpan(at), x);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(b.AsSpan(at + 4), y);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(at + 8), w);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(at + 12), h);
+        }
+        Put(meta, 0, 0, 0, 100, 100);
+        Put(meta, 16, 2000, 1000, 50, 50);
+        // Third entry left zero: the end marker.
+        Assert.Equal(RegionChange.Unchanged, SpaDamageMeta.Classify(meta, 500, 500, 600, 400));
+        Assert.Equal(RegionChange.Changed, SpaDamageMeta.Classify(meta, 50, 50, 10, 10));
+        Assert.Equal(RegionChange.Changed, SpaDamageMeta.Classify(meta, 1900, 900, 101, 101));
+        Assert.Equal(RegionChange.Unchanged, SpaDamageMeta.Classify(meta, 1900, 900, 100, 100)); // edges touch only
+        Assert.Equal(RegionChange.Unchanged, SpaDamageMeta.Classify(ReadOnlySpan<byte>.Empty, 0, 0, 10, 10));
+        // A half-size buffer: damage at buffer (60, 60) is monitor (120, 120).
+        Put(meta, 0, 60, 60, 4, 4);
+        Assert.Equal(RegionChange.Changed, SpaDamageMeta.Classify(meta, 118, 118, 4, 4, 2.0, 2.0));
+        Assert.Equal(RegionChange.Unchanged, SpaDamageMeta.Classify(meta, 60, 60, 4, 4, 2.0, 2.0));
+    }
+
+    [Fact]
+    public void FrameNoteLog_KeepsTheNewestWhileWatching()
+    {
+        var log = new FrameNoteLog();
+        log.Add(1, ReadOnlySpan<byte>.Empty, true, 100, 100);
+        var into = new FrameNote[8];
+        Assert.Equal(0, log.Drain(into)); // not watching: nothing kept
+        log.Watch(0, 0, 10, 10, 100, 100);
+        for (int i = 1; i <= 70; i++) log.Add(i, ReadOnlySpan<byte>.Empty, i % 2 == 0, 100, 100);
+        var all = new FrameNote[100];
+        int n = log.Drain(all);
+        Assert.Equal(64, n);
+        Assert.Equal(7, all[0].PresentedNs);
+        Assert.Equal(70, all[63].PresentedNs);
+        Assert.Equal(RegionChange.Unknown, all[0].Change);
+        Assert.Equal(RegionChange.Unchanged, all[1].Change);
+        Assert.Equal(0, log.Drain(all));
     }
 
     [Theory]

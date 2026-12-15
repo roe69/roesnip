@@ -113,6 +113,21 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
         long seenSequence = -1; // last frame fed to the cadence estimate
         long lastPacked = long.MinValue;
         PipeWireCursorReader.State? lastCursor = null;
+        // Every buffer's pts and region damage (also frames never read): the stream and content cadence.
+        var notes = stream.Notes;
+        var noteBuffer = new FrameNote[64];
+        long watchedPacked = long.MinValue;
+        void DrainNotes(long at)
+        {
+            int count;
+            while ((count = notes!.Drain(noteBuffer)) > 0)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    schedule.Observe(SpaFrameClock.ToTicks(noteBuffer[i].PresentedNs), at, 1, noteBuffer[i].Change);
+                }
+            }
+        }
         try
         {
             while (Volatile.Read(ref _stopped) == 0)
@@ -129,10 +144,20 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
                     Thread.Sleep(pollMs);
                     continue;
                 }
+                if (notes is not null && packed != watchedPacked)
+                {
+                    notes.Watch((int)(packed >> 32), (int)(uint)packed, _width, _height,
+                        _monitor.BoundsPx.Width, _monitor.BoundsPx.Height);
+                    watchedPacked = packed;
+                }
                 long now = Stopwatch.GetTimestamp();
                 long seq = stream.Sequence;
                 long videoPts = SpaFrameClock.ToTicks(stream.PresentedNs);
-                if (seq != seenSequence)
+                if (notes is not null)
+                {
+                    DrainNotes(now);
+                }
+                else if (seq != seenSequence)
                 {
                     schedule.Observe(videoPts, now, seenSequence < 0 ? 1 : (int)Math.Min(seq - seenSequence, 1000));
                     seenSequence = seq;
@@ -160,7 +185,11 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
                 }
                 // The read can hold a newer frame than the one judged due; stamp what was read.
                 long copiedPts = sequence != lastSequence && !moved ? SpaFrameClock.ToTicks(presentedNs) : 0;
-                if (copiedPts > 0 && sequence != seenSequence)
+                if (notes is not null)
+                {
+                    DrainNotes(now); // the copied frame was noted before it was imported
+                }
+                else if (copiedPts > 0 && sequence != seenSequence)
                 {
                     schedule.Observe(copiedPts, now, (int)Math.Min(Math.Max(1, sequence - seenSequence), 1000));
                     seenSequence = sequence;
@@ -185,6 +214,10 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
         catch (Exception ex)
         {
             Faulted?.Invoke(ex);
+        }
+        finally
+        {
+            notes?.Stop();
         }
     }
 
