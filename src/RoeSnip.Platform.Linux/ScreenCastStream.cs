@@ -29,6 +29,10 @@ internal sealed unsafe class ScreenCastStream : IScreenCastStream
     /// <summary>Bumped for every new sample; lets the recorder skip unchanged frames.</summary>
     public long Sequence => _frames.Sequence;
 
+    /// <summary>Arrival of the newest sample (pipewiresrc passes no compositor clock).</summary>
+    public long PresentedNs => Volatile.Read(ref _presentedNs);
+    private long _presentedNs;
+
     public ScreenCastStream(int pipeWireFd, ScreenCastStreamGeometry geometry)
     {
         Geometry = geometry;
@@ -100,6 +104,7 @@ internal sealed unsafe class ScreenCastStream : IScreenCastStream
                 {
                     old = _latest;
                     _latest = sample;
+                    Volatile.Write(ref _presentedNs, SpaFrameClock.NowNs());
                 }
                 _frames.Bump();
                 if (old != IntPtr.Zero) Gst.gst_mini_object_unref(old);
@@ -134,14 +139,16 @@ internal sealed unsafe class ScreenCastStream : IScreenCastStream
     /// x <paramref name="monitorHeight"/>); when the stream's buffer has another size the copy
     /// nearest-samples. False when there is no frame yet or the buffer cannot be read.</summary>
     public bool TryCopy(int srcLeft, int srcTop, int outWidth, int outHeight,
-        int monitorWidth, int monitorHeight, byte[] dest, out long sequence, out string? sizeNote)
+        int monitorWidth, int monitorHeight, byte[] dest, out long sequence, out long presentedNs, out string? sizeNote)
     {
         sequence = 0;
+        presentedNs = 0;
         sizeNote = null;
         lock (_gate)
         {
             if (_latest == IntPtr.Zero) return false;
             sequence = _frames.Sequence;
+            presentedNs = _presentedNs;
 
             IntPtr caps = Gst.gst_sample_get_caps(_latest);
             IntPtr buffer = Gst.gst_sample_get_buffer(_latest);

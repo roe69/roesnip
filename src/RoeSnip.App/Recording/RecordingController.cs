@@ -856,6 +856,7 @@ public sealed class RecordingSession
         double freq = System.Diagnostics.Stopwatch.Frequency;
         var reader = _recorder!.Frames;
         int framesWritten = 0;
+        var pacing = new RecordingPacingStats(_targetFps);
         // Epoch is the FIRST frame actually dequeued here, not an independent Stopwatch sample taken
         // on this thread's own first line - RegionRecorder.Start() (and thus frame production)
         // begins before this thread is even created/scheduled/JITed, so a timestamp sampled here
@@ -908,6 +909,7 @@ public sealed class RecordingSession
 
                         if (prevRaw is not null && RawFrameEquality.RawFramesEqual(prevRaw, frame))
                         {
+                            pacing.Duplicate();
                             continue; // crop unchanged (monitor was dirty elsewhere) - skip pre-tone-map
                         }
 
@@ -925,6 +927,7 @@ public sealed class RecordingSession
                             if (mp4Tonemap is null || mp4Tonemap.Length != mp4Len) mp4Tonemap = new byte[mp4Len];
                             var sdr = RoeSnip.Core.Imaging.SdrImage.FromCapturedFrame(frame, _fixedToneMapOpts, mp4Tonemap);
                             _encoder!.WriteFrame(sdr, timestamp100ns);
+                            pacing.Emit(timestamp100ns);
                         }
                         else
                         {
@@ -948,6 +951,11 @@ public sealed class RecordingSession
                             if (_encoder!.WriteFrame(encodeSource, timestamp100ns))
                             {
                                 gifUseA = !gifUseA; // harmless housekeeping only
+                                pacing.Emit(timestamp100ns);
+                            }
+                            else
+                            {
+                                pacing.Duplicate(); // within the GIF tolerance of the shown frame
                             }
                         }
 
@@ -975,6 +983,7 @@ public sealed class RecordingSession
         finally
         {
             FileLog.Write($"RoeSnip: encoder loop exiting, {framesWritten} frame(s) processed");
+            FileLog.Write("RoeSnip: " + pacing.Summary());
             prevRaw?.Dispose();
 
             try { DrainAudio(freq, epochTicks); }

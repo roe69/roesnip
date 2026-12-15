@@ -8,6 +8,9 @@ internal static unsafe class SpaFrameClock
 {
     public static long NowNs() => (long)(System.Diagnostics.Stopwatch.GetTimestamp() * (1e9 / System.Diagnostics.Stopwatch.Frequency));
 
+    /// <summary>A pts in ns as Stopwatch ticks (0 stays 0 = unknown).</summary>
+    public static long ToTicks(long ns) => ns <= 0 ? 0 : (long)(ns * (System.Diagnostics.Stopwatch.Frequency / 1e9));
+
     /// <summary>spa_buffer {n_metas, n_datas, spa_meta* metas, ...}; spa_meta {type, size, data*};
     /// spa_meta_header {flags, offset, i64 pts, ...}. 0 when the buffer carries no header.</summary>
     public static long HeaderPts(IntPtr spaBuffer)

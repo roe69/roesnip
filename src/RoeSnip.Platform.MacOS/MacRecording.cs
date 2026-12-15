@@ -175,7 +175,10 @@ public sealed class MacRegionCaptureSource : IRegionCaptureSource
     /// <summary>GIF: region crops of the kept-open stream frame (no cursor, like a snip).</summary>
     private void GifPumpLoop()
     {
-        var schedule = new RecordingSchedule(_targetFps, Stopwatch.Frequency);
+        // Snapshots are requested on the poll schedule (one helper round trip per slot); frames are
+        // stamped with when the stream frame arrived in the helper (now - AgeMs), not the poll time.
+        var pollSchedule = new RecordingSchedule(_targetFps, Stopwatch.Frequency);
+        var schedule = new PresentedFrameSchedule(_targetFps, Stopwatch.Frequency);
         int pollMs = Math.Clamp(250 / _targetFps, 2, 50);
         ulong lastSequence = ulong.MaxValue;
         long lastPacked = long.MinValue;
@@ -185,11 +188,12 @@ public sealed class MacRegionCaptureSource : IRegionCaptureSource
         {
             if (_paused)
             {
+                schedule.Restart();
                 Thread.Sleep(pollMs);
                 continue;
             }
             long now = Stopwatch.GetTimestamp();
-            if (!schedule.ShouldAccept(now))
+            if (!pollSchedule.ShouldAccept(now))
             {
                 Thread.Sleep(pollMs);
                 continue;
@@ -216,6 +220,9 @@ public sealed class MacRegionCaptureSource : IRegionCaptureSource
             {
                 continue;
             }
+            // A region move is new content now; otherwise the frame arrived AgeMs before the request.
+            long presented = packed != lastPacked ? now : now - raw.AgeMs * Stopwatch.Frequency / 1000;
+            long stamp = schedule.Accept(presented, now);
             lastSequence = raw.Sequence;
             lastPacked = packed;
             CapturedFrame frame;
@@ -228,7 +235,7 @@ public sealed class MacRegionCaptureSource : IRegionCaptureSource
                 RaiseFaulted(ex);
                 return;
             }
-            if (!_queue.Writer.TryWrite(new RegionCaptureFrame(frame, now)))
+            if (!_queue.Writer.TryWrite(new RegionCaptureFrame(frame, stamp)))
             {
                 frame.Dispose();
             }

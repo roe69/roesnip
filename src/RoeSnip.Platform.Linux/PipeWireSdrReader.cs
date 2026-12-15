@@ -175,6 +175,8 @@ internal sealed unsafe class ShmScreenCastStream : IScreenCastStream
     public string? DeadReason => _deadReason;
     public bool IsDead => _deadReason is not null;
     public long Sequence => _frames.Sequence;
+    public long PresentedNs => Volatile.Read(ref _presentedNs);
+    private long _presentedNs; // of the frame in _pixels, written under _gate
 
     internal ShmScreenCastStream(PipeWireSdrReader owner, ScreenCastStreamGeometry geometry)
     {
@@ -397,6 +399,7 @@ internal sealed unsafe class ShmScreenCastStream : IScreenCastStream
             }
             _w = w;
             _h = h;
+            Volatile.Write(ref _presentedNs, ptsNs > 0 ? ptsNs : SpaFrameClock.NowNs());
         }
         _frames.Bump();
         _firstSample.Set();
@@ -440,14 +443,16 @@ internal sealed unsafe class ShmScreenCastStream : IScreenCastStream
     /// when the buffer is not the monitor's size. <paramref name="sequence"/> is the frame's own
     /// sequence, read under the lock the frame is written under.</summary>
     public bool TryCopy(int srcLeft, int srcTop, int outWidth, int outHeight,
-        int monitorWidth, int monitorHeight, byte[] dest, out long sequence, out string? sizeNote)
+        int monitorWidth, int monitorHeight, byte[] dest, out long sequence, out long presentedNs, out string? sizeNote)
     {
         sequence = 0;
+        presentedNs = 0;
         sizeNote = null;
         lock (_gate)
         {
             if (_pixels is null || _w <= 0 || _h <= 0) return false;
             sequence = _frames.Sequence;
+            presentedNs = _presentedNs;
             int fw = _w, fh = _h, outStride = outWidth * 4;
             fixed (byte* src = _pixels)
             fixed (byte* dst0 = dest)

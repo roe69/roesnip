@@ -112,6 +112,9 @@ public sealed class PolledRegionCaptureSource : IRegionCaptureSource
                 }
 
                 var frames = _backend.CaptureAll(_monitorList, onlyMonitorIndex: null);
+                // No presentation clock here: the screen was read somewhere inside CaptureAll, so
+                // stamp its middle (its duration varies; the start would add that as judder).
+                long stamp = now + (Stopwatch.GetTimestamp() - now) / 2;
                 if (frames.Count == 0)
                 {
                     // Backend omitted the monitor this round (transient failure) - try again next
@@ -124,7 +127,7 @@ public sealed class PolledRegionCaptureSource : IRegionCaptureSource
                 long packed = Volatile.Read(ref _originPacked);
                 int left = (int)(packed >> 32), top = (int)(uint)packed;
                 var cropped = CropFrame(full, left, top, _regionWidth, _regionHeight);
-                if (!_queue.Writer.TryWrite(new RegionCaptureFrame(cropped, now)))
+                if (!_queue.Writer.TryWrite(new RegionCaptureFrame(cropped, stamp)))
                 {
                     cropped.Dispose(); // writer already completed (Stop() raced us) - drop it
                 }

@@ -5,8 +5,9 @@ using RoeSnip.Core.Capture;
 namespace RoeSnip.Core.Recording;
 
 /// <summary>One capture-cropped frame delivered from an <see cref="IRegionCaptureSource"/>, alongside
-/// the tick timestamp its copy was ISSUED at - not necessarily when it was actually read back off the
-/// GPU (see <see cref="RoeSnip.Platform.Windows.WindowsRegionCaptureSource"/>'s own doc comment, in
+/// the Stopwatch tick its content was PRESENTED at by the compositor where the backend reports it
+/// (<see cref="PresentedFrameSchedule"/>), else when it was taken - never when it was read back off
+/// the GPU (see <see cref="RoeSnip.Platform.Windows.WindowsRegionCaptureSource"/>'s own doc comment, in
 /// RoeSnip.Platform.Windows, for why that distinction matters for the ring's own stall-avoidance).
 /// Mirrors the WPF app's own internal <c>QueuedFrame</c> (Recording/RegionRecorder.cs) - public here
 /// because the producer (a Platform.* assembly) and the consumer (RoeSnip.App's own RegionRecorder)
