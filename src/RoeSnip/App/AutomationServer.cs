@@ -40,7 +40,7 @@ public static class AutomationProtocol
     public static readonly IReadOnlyList<string> KnownCommands = new[]
     {
         "state", "trigger", "select", "record", "preset", "fps", "chrome", "escape", "screenshot",
-        "confirm", "settings", "lastcapture", "tray", "zoom",
+        "confirm", "settings", "lastcapture", "tray", "zoom", "toast",
     };
 
     /// <summary>Parses one line of the wire protocol: must be a JSON object with a non-empty string
@@ -89,7 +89,20 @@ public static class AutomationProtocol
             case "state":
             case "trigger":
             case "escape":
+            case "bench": // optional "ms" (default 2000): drag-render benchmark, see HandleBench
                 return null;
+
+            // Same wire shape as the Avalonia app. WPF toasts are tray balloons: plain text, the
+            // post-update "whatsnew" balloon (text = version), "click" runs the open balloon's click.
+            case "toast":
+                if (TryGetString(request, "mode", out string? toastMode))
+                {
+                    if (toastMode == "click") return null;
+                    if (toastMode != "whatsnew") return "toast \"mode\" must be whatsnew or click";
+                }
+                return TryGetString(request, "text", out string? toastText) && !string.IsNullOrWhiteSpace(toastText)
+                    ? null
+                    : "toast requires a non-empty \"text\"";
 
             case "select":
                 foreach (string field in SelectFields)
@@ -512,6 +525,8 @@ internal sealed class AutomationServer
                 "lastcapture" => HandleLastCapture(request),
                 "tray" => HandleTray(request),
                 "zoom" => HandleZoom(request),
+                "bench" => HandleBench(request),
+                "toast" => HandleToast(request),
                 _ => AutomationProtocol.BuildError($"unknown command \"{cmd}\""), // unreachable, ValidateArgs already rejected it
             };
         }
@@ -604,6 +619,35 @@ internal sealed class AutomationServer
         // actual continuation scheduling, exactly the "live half" AutomationProtocolTests' own
         // class doc comment says is verified end-to-end against a resident process, not there.
         return AutomationProtocol.SerializeState(PollUntil(s => s.Mode == "setup"));
+    }
+
+    /// <summary>`bench`: animates a live selection drag on the overlay for "ms" (default 2000, max
+    /// 8000) and reports the frames rendered and the worst frame gap.</summary>
+    private string HandleBench(JsonObject request)
+    {
+        int ms = request["ms"] is null ? 2000 : Math.Clamp(AutomationProtocol.GetInt(request, "ms"), 200, 8000);
+        var task = InvokeOnUi(() => OverlayController.BenchForAutomation(ms));
+        if (task is null)
+        {
+            return AutomationProtocol.BuildError("bench requires an active overlay session (use trigger first)");
+        }
+        if (!task.Wait(TimeSpan.FromMilliseconds(ms + 5000)))
+        {
+            return AutomationProtocol.BuildError("bench did not finish (no frames rendered?)");
+        }
+        return new JsonObject { ["ok"] = true, ["bench"] = task.Result }.ToJsonString();
+    }
+
+    /// <summary>Set by TrayApp when the pipe starts: shows a toast (tray balloon) by text and mode.</summary>
+    internal static Action<string, string?>? ShowToastHook;
+
+    private string HandleToast(JsonObject request)
+    {
+        string? text = request["text"] is JsonValue tv && tv.TryGetValue(out string? t) ? t : null;
+        string? mode = request["mode"] is JsonValue mv && mv.TryGetValue(out string? m) ? m : null;
+        if (ShowToastHook is not { } show) return AutomationProtocol.BuildError("toast: no toast host in this build");
+        InvokeOnUi<object?>(() => { show(text ?? "", mode); return null; });
+        return AutomationProtocol.SerializeState(InvokeOnUi(GetStateSnapshot));
     }
 
     private string HandleZoom(JsonObject request)

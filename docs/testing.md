@@ -139,7 +139,7 @@ mouse wheel uses (`OverlayWindow.ApplyLoupeRadius`), so `state` then shows the m
 `loupeRadius`/`pointerScale`. Errors outside an overlay session. The zoom is per session; nothing
 persists.
 
-#### `bench` (cross-platform app only)
+#### `bench`
 
 `{"cmd":"bench","ms":2000}` (200-8000, default 2000) moves a live selection on the overlay every
 rendered frame through the same path a drag uses, then answers
@@ -147,10 +147,11 @@ rendered frame through the same path a drag uses, then answers
 measures drawing cost without synthetic input. The first overlay after the app starts shows one
 ~110 ms gap (warm-up); compare later runs. A 120 Hz Linux desktop should reach ~120 fps.
 
-#### `toast` (cross-platform app only)
+#### `toast`
 
 `{"cmd":"toast","text":"..."}` shows an info toast through `TrayApp.ShowToast`, so its placement can
-be checked with a `screenshot` and the log line `toast placed at X,Y (source)`.
+be checked with a `screenshot` and the log line `toast placed at X,Y (source)`. In the WPF app the
+toasts are the shell's tray balloons (same modes; "click" runs the open balloon's click action).
 `{"cmd":"toast","mode":"whatsnew","text":"2.7.8"}` raises the post-update "what's new" toast for that
 version; `{"cmd":"toast","mode":"click"}` runs the open toast's click handler (the same one a real
 press runs), which logs `toast clicked`, closes it and opens the release page (`open url (toast click)`).

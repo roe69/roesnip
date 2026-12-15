@@ -531,8 +531,28 @@ public class AutomationProtocolTests
             new[]
             {
                 "state", "trigger", "select", "record", "preset", "fps", "chrome", "escape", "screenshot",
-                "confirm", "settings", "lastcapture", "tray", "zoom",
+                "confirm", "settings", "lastcapture", "tray", "zoom", "toast",
             },
             AutomationProtocol.KnownCommands);
+    }
+
+    // Same wire shape as the Avalonia app's toast / bench.
+    [Theory]
+    [InlineData("{\"cmd\":\"toast\",\"mode\":\"click\"}", true)]
+    [InlineData("{\"cmd\":\"toast\",\"mode\":\"whatsnew\",\"text\":\"2.7.8\"}", true)]
+    [InlineData("{\"cmd\":\"toast\",\"text\":\"hi\"}", true)]
+    [InlineData("{\"cmd\":\"toast\",\"mode\":\"whatsnew\"}", false)]
+    [InlineData("{\"cmd\":\"toast\",\"mode\":\"bogus\",\"text\":\"hi\"}", false)]
+    public void ValidateArgs_Toast_Modes(string json, bool valid)
+    {
+        var request = AutomationProtocol.TryParseRequest(json, out _)!;
+        Assert.Equal(valid, AutomationProtocol.ValidateArgs("toast", request) is null);
+    }
+
+    [Fact]
+    public void ValidateArgs_Bench_IsKnown()
+    {
+        var request = AutomationProtocol.TryParseRequest("{\"cmd\":\"bench\",\"ms\":500}", out _)!;
+        Assert.Null(AutomationProtocol.ValidateArgs("bench", request));
     }
 }

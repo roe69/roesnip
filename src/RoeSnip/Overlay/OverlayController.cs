@@ -409,6 +409,9 @@ public static class OverlayController
         return session is null ? "no active overlay session" : session.SetSelectionForAutomation(virtualDesktopPx);
     }
 
+    /// <summary>The `bench` automation command (same as the Avalonia app's): null without a session.</summary>
+    internal static Task<string>? BenchForAutomation(int ms) => s_activeSession?.BenchForAutomation(ms);
+
     /// <summary>Invokes the same OverlayCommand.RecordMp4/RecordGif the toolbar's Record menu
     /// choices raise. See SetSelectionForAutomation's doc comment for why this reads
     /// s_activeSession into a local and branches on it instead of "?." + "??".</summary>
@@ -1918,6 +1921,48 @@ public static class OverlayController
         /// uses, never a separate implementation. The owning/"primary" window is chosen the same way
         /// the pre-existing single-monitor automation path already did: whichever monitor contains
         /// the rect's top-left corner.</summary>
+        /// <summary>`bench`: drags a live selection through the real drag path for <paramref name="ms"/>,
+        /// one step per WPF render frame, and reports frames and the worst frame gap (the Avalonia
+        /// app's BenchForAutomation, same result text).</summary>
+        internal Task<string> BenchForAutomation(int ms)
+        {
+            var window = _activeWindow ?? _windows.FirstOrDefault();
+            var done = new TaskCompletionSource<string>();
+            if (window is null)
+            {
+                done.SetResult("no overlay window");
+                return done.Task;
+            }
+            var b = window.Monitor.BoundsPx;
+            OnSelectionStarted(window);
+            long start = System.Diagnostics.Stopwatch.GetTimestamp(), last = start;
+            int frames = 0;
+            double maxGapMs = 0;
+            EventHandler? frame = null;
+            frame = (_, _) =>
+            {
+                long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                maxGapMs = Math.Max(maxGapMs, System.Diagnostics.Stopwatch.GetElapsedTime(last, now).TotalMilliseconds);
+                last = now;
+                double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start, now).TotalMilliseconds;
+                if (elapsed >= ms || _finished)
+                {
+                    System.Windows.Media.CompositionTarget.Rendering -= frame;
+                    if (!_finished) FinalizeNewSelectionDrag(window);
+                    done.TrySetResult(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                        $"{frames} frames in {elapsed:F0} ms ({frames * 1000.0 / elapsed:F0} fps), worst gap {maxGapMs:F1} ms"));
+                    return;
+                }
+                frames++;
+                int offset = (int)(Math.Sin(elapsed / 300.0) * b.Width / 6);
+                var rect = RectPhysical.FromSize(b.Left + b.Width / 4 + offset, b.Top + b.Height / 4,
+                    b.Width / 3, b.Height / 3 + offset / 4);
+                OnSpanningCandidate(window, rect, preserveSize: false);
+            };
+            System.Windows.Media.CompositionTarget.Rendering += frame;
+            return done.Task;
+        }
+
         internal string? SetSelectionForAutomation(RectPhysical virtualDesktopPx)
         {
             var window = _windows.FirstOrDefault(w =>
