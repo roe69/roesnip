@@ -675,7 +675,7 @@ public partial class ToolbarControl : UserControl
     private void BuildFontFamilyChoices()
     {
         _fontFamilyComboBox.ItemsSource = FontFamilyChoices.Value;
-        int segoe = IndexOfFontFamily("Segoe UI");
+        int segoe = IndexOfFontFamily(AnnotationFont.Default);
         _fontFamilyComboBox.SelectedIndex = segoe >= 0 ? segoe : (FontFamilyChoices.Value.Length > 0 ? 0 : -1);
     }
 
@@ -704,12 +704,12 @@ public partial class ToolbarControl : UserControl
         _suppressFontFamilyEvent = true;
         try
         {
-            // A persisted font that's since been uninstalled falls back to Segoe UI (then to the
+            // A persisted font that's since been uninstalled falls back to the OS default (then to the
             // list head as a last resort) rather than silently selecting an unrelated first entry.
             int index = IndexOfFontFamily(fontFamily);
             if (index < 0)
             {
-                index = IndexOfFontFamily("Segoe UI");
+                index = IndexOfFontFamily(AnnotationFont.Default);
             }
             _fontFamilyComboBox.SelectedIndex = index >= 0 ? index : (FontFamilyChoices.Value.Length > 0 ? 0 : -1);
         }

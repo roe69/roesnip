@@ -49,7 +49,7 @@ public sealed class AnnotationShape
     // text's font size (matching the pre-existing convention CommitText already used). Mirrors
     // WPF's AnnotationShape.TextFontFamily/TextBold/TextItalic exactly
     // (src/RoeSnip/Overlay/AnnotationLayer.cs:66-68).
-    public string TextFontFamily { get; init; } = "Segoe UI";
+    public string TextFontFamily { get; init; } = AnnotationFont.Default;
     public bool TextBold { get; init; }
     public bool TextItalic { get; init; }
 
@@ -232,7 +232,7 @@ public sealed class AnnotationLayer : Control
     /// text exactly like every other just-placed click-editable shape.</summary>
     public AnnotationShape? CommitText(
         Point physicalPt, string text, Color color, double fontSizePx,
-        string fontFamily = "Segoe UI", bool bold = false, bool italic = false)
+        string? fontFamily = null, bool bold = false, bool italic = false)
     {
         if (string.IsNullOrEmpty(text))
         {
@@ -245,7 +245,7 @@ public sealed class AnnotationLayer : Control
             StrokeColor = color,
             StrokeWidthPx = fontSizePx,
             Text = text,
-            TextFontFamily = fontFamily,
+            TextFontFamily = fontFamily ?? AnnotationFont.Default,
             TextBold = bold,
             TextItalic = italic,
         };

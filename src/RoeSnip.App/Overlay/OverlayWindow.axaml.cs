@@ -349,7 +349,7 @@ public partial class OverlayWindow : Window
         _onShareToProvider = onShareToProvider;
         _onColorPicked = onColorPicked;
         _pickOnlyMode = pickOnlyMode;
-        _textFontFamily = settings.TextFontFamily;
+        _textFontFamily = AnnotationFont.Resolve(settings.TextFontFamily); // Segoe UI is Windows-only
         _textFontSize = settings.TextFontSize;
         _textBold = settings.TextBold;
         _textItalic = settings.TextItalic;
