@@ -291,7 +291,7 @@ public sealed unsafe class GstMp4Encoder : IVideoEncoder
 
     /// <summary>First H.264 encoder (probe order) that actually encodes a few test frames; a
     /// factory can exist while its hardware path fails (no CUDA, no VA driver).</summary>
-    private static GstEncoderCandidate? ProbeVideo(Mp4EncoderChoice choice)
+    internal static GstEncoderCandidate? ProbeVideo(Mp4EncoderChoice choice)
     {
         var available = GstEncoderCatalog.Available(GstEncoderCatalog.H264, Gst.HasElement);
         var first = ProbeFirst(GstEncoderCatalog.ForChoice(available, choice));
@@ -328,7 +328,7 @@ public sealed unsafe class GstMp4Encoder : IVideoEncoder
         }
     }
 
-    private static GstEncoderCandidate? ProbeAudio()
+    internal static GstEncoderCandidate? ProbeAudio()
     {
         lock (s_probeGate)
         {
@@ -395,9 +395,9 @@ file static class ModuleInit
         // Encoder probes (a few test frames each) run at idle, not when a take starts.
         RecordingCapabilitiesRegistry.RegisterWarmup(() =>
         {
-            if (!OperatingSystem.IsLinux() || !CanEncodeMp4) return;
-            ProbeVideo(Mp4EncoderChoice.Auto);
-            if (CanEncodeAudio) ProbeAudio();
+            if (!OperatingSystem.IsLinux() || !GstMp4Encoder.CanEncodeMp4) return;
+            GstMp4Encoder.ProbeVideo(Mp4EncoderChoice.Auto);
+            if (GstMp4Encoder.CanEncodeAudio) GstMp4Encoder.ProbeAudio();
         });
 
         // Cached after the first answer; degrades to GIF-only and silent exactly as before
