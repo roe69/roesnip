@@ -75,7 +75,7 @@ public static class Mp4VideoEncoderRegistry
 {
     private static readonly List<(
         Func<bool> IsSupported,
-        Func<string, int, int, int, bool, GifSizePreset, IVideoEncoder> Factory)> _candidates = new();
+        Func<string, int, int, int, bool, GifSizePreset, RecordingOptions, IVideoEncoder> Factory)> _candidates = new();
 
     // Same guard as AudioCaptureDeviceRegistry: a [ModuleInitializer] can register while another
     // thread is mid-enumeration, which throws "Collection was modified".
@@ -83,7 +83,7 @@ public static class Mp4VideoEncoderRegistry
 
     public static void Register(
         Func<bool> isSupported,
-        Func<string, int, int, int, bool, GifSizePreset, IVideoEncoder> factory)
+        Func<string, int, int, int, bool, GifSizePreset, RecordingOptions, IVideoEncoder> factory)
     {
         lock (_gate)
         {
@@ -97,9 +97,15 @@ public static class Mp4VideoEncoderRegistry
     /// with no argument reshaping.</summary>
     public static IVideoEncoder Create(
         string tempFilePath, int width, int height, int fps, bool withAudio, GifSizePreset preset)
+        => Create(tempFilePath, width, height, fps, withAudio, preset, RecordingOptions.Default);
+
+    /// <summary>Same as the shorter overload plus the take's advanced options.</summary>
+    public static IVideoEncoder Create(
+        string tempFilePath, int width, int height, int fps, bool withAudio, GifSizePreset preset,
+        RecordingOptions options)
     {
         (Func<bool> IsSupported,
-         Func<string, int, int, int, bool, GifSizePreset, IVideoEncoder> Factory)[] candidates;
+         Func<string, int, int, int, bool, GifSizePreset, RecordingOptions, IVideoEncoder> Factory)[] candidates;
         lock (_gate)
         {
             candidates = _candidates.ToArray();
@@ -107,7 +113,7 @@ public static class Mp4VideoEncoderRegistry
 
         foreach (var (isSupported, factory) in candidates)
         {
-            if (isSupported()) return factory(tempFilePath, width, height, fps, withAudio, preset);
+            if (isSupported()) return factory(tempFilePath, width, height, fps, withAudio, preset, options ?? RecordingOptions.Default);
         }
         throw new PlatformNotSupportedException("No MP4 IVideoEncoder registered for this OS.");
     }
