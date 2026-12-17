@@ -39,7 +39,7 @@ public readonly record struct SourcePacing(int FramesSeen, double IntervalMs, in
 /// rate and never drifts. The grid is rebuilt when N or the fitted interval changes, after a
 /// pause, an off-grid take or a 2 s source hole. On-phase picks nudge the grid's pts anchor so a
 /// slightly wrong fit cannot walk off the source phase; the stamps follow only once it has moved
-/// step/8 (a 59.94 Hz source on a 60 fps grid), so audio stays in sync.
+/// step/32 (a 59.94 Hz source on a 60 fps grid), slewing, so audio stays in sync.
 ///
 /// No steady cadence (typing, bursts): a time grid on the same clock - a due time advanced by the
 /// interval per taken frame, a frame up to 1/8 interval early counts as due. In every mode an
@@ -349,6 +349,7 @@ public struct PresentedFrameSchedule
         bool valid;
         bool wasStarted = _started;
         bool onGrid = _gridValid && _started && sourceFrame && shown > 0 && _basis == _gridBasis && _lockN == _gridN
+            && GridSlot(shown) > _gridK // a frame older than the last point taken re-anchors
             && Math.Abs(_gridStamp + GridSlot(shown) * _gridStep - (shown + _offset)) <= 2 * _gridStep + _interval;
         if (onGrid)
         {
@@ -413,12 +414,13 @@ public struct PresentedFrameSchedule
         return stamp;
     }
 
-    /// <summary>Grid point nearest <paramref name="pts"/>; a tie goes to the earlier point (the late pick).</summary>
+    /// <summary>Grid point nearest <paramref name="pts"/>; a frame up to a quarter beat past the
+    /// half-step mark still counts for the earlier point (a late pick must not flip to the next
+    /// point on timing noise).</summary>
     private readonly long GridSlot(long pts)
     {
-        long d = pts - _gridPts;
-        long half = _gridStep / 2;
-        return d >= 0 ? (d + half - 1) / _gridStep : -((-d + half) / _gridStep);
+        long x = pts - _gridPts + _gridStep / 2 - _gridBase / 4;
+        return x >= 0 ? x / _gridStep : -((-x + _gridStep - 1) / _gridStep);
     }
 
     /// <summary>Takes the grid point of <paramref name="pts"/> (never one already taken), returns its stamp.</summary>
@@ -431,14 +433,16 @@ public struct PresentedFrameSchedule
         else if (r > half) _gridLate++;
         else
         {
-            // Follow the source phase; once it has walked step/8 from where the stamps assume it
-            // (a 59.94 Hz source on a 60 fps grid), shift the stamps too so audio stays in sync.
+            // Follow the source phase; once it has walked step/32 from where the stamps assume it
+            // (a 59.94 Hz source on a 60 fps grid) the stamps slew after it, at most step/256 per
+            // pick, so audio stays in sync and the spacing never jumps.
             _gridPts += r / 4;
             _gridDrift += r / 4;
-            if (Math.Abs(_gridDrift) > _gridStep / 8)
+            if (Math.Abs(_gridDrift) > _gridStep / 32)
             {
-                _gridStamp += _gridDrift;
-                _gridDrift = 0;
+                long c = Math.Clamp(_gridDrift, -_gridStep / 256, _gridStep / 256);
+                _gridStamp += c;
+                _gridDrift -= c;
             }
         }
         _gridPicks++;

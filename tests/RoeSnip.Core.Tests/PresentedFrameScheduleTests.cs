@@ -121,17 +121,21 @@ public class PresentedFrameScheduleTests
         }
     }
 
-    /// <summary>From emitted frame <paramref name="from"/> on, every stamp gap is a whole multiple of
-    /// one grid step that is within 1% of <paramref name="expectedStep"/> ns. Returns the step.</summary>
-    private static long AssertOnGrid(List<Emitted> frames, int from, double expectedStep, double tolerance = 0.01)
+    /// <summary>From emitted frame <paramref name="from"/> on, the median stamp gap is within 1% of
+    /// <paramref name="expectedStep"/> ns and every gap is a whole multiple of it within 2% (the stamps
+    /// slew after the source phase by at most 1/256 step per frame). Returns the median gap.</summary>
+    private static long AssertOnGrid(List<Emitted> frames, int from, double expectedStep)
     {
-        long step = long.MaxValue;
-        for (int k = from; k < frames.Count; k++) step = Math.Min(step, frames[k].Stamp - frames[k - 1].Stamp);
-        Assert.InRange((double)step, expectedStep * (1 - tolerance), expectedStep * (1 + tolerance));
-        for (int k = from; k < frames.Count; k++)
+        var gaps = new List<long>();
+        for (int k = from; k < frames.Count; k++) gaps.Add(frames[k].Stamp - frames[k - 1].Stamp);
+        var sorted = new List<long>(gaps);
+        sorted.Sort();
+        long step = sorted[sorted.Count / 2];
+        Assert.InRange((double)step, expectedStep * 0.99, expectedStep * 1.01);
+        foreach (long gap in gaps)
         {
-            long gap = frames[k].Stamp - frames[k - 1].Stamp;
-            Assert.True(gap % step == 0, $"gap {gap} is not a multiple of the grid step {step}");
+            long m = Math.Max(1, (long)Math.Round(gap / (double)step));
+            Assert.True(Math.Abs(gap - m * step) <= m * step * 0.02, $"gap {gap} is not a multiple of the grid step {step}");
         }
         return step;
     }
@@ -275,7 +279,7 @@ public class PresentedFrameScheduleTests
     public void MotionEnd_LastFrameIsTaken_AtItsOwnTime(double hz)
     {
         // Motion stops at 501 ms: the final frame is not an Nth frame and nothing newer comes. It is
-        // taken and stamped on the next grid point after the previous frame (within one step of its own time).
+        // taken and stamped within one step of its own time.
         var src = new Source(hz, 900, stopAfterMs: 501, seed: 5, jitterMs: 0.2);
         var s = new PresentedFrameSchedule(50, Ns);
         var frames = RunPolled(src, ref s, 900);
@@ -283,7 +287,9 @@ public class PresentedFrameScheduleTests
         Assert.Equal(src.Pts[^1], frames[^1].Pts);
         long step = frames[^2].Stamp - frames[^3].Stamp;
         long gap = frames[^1].Stamp - frames[^2].Stamp;
-        Assert.True(gap > 0 && gap % step == 0, $"gap {gap} step {step}");
+        // On the next grid point, or (older than the last point taken) its own time at least half
+        // a target interval after the previous frame.
+        Assert.True(gap >= 10 * Ms, $"gap {gap} step {step}");
         long exact = frames[^2].Stamp + frames[^1].Pts - frames[^2].Pts;
         Assert.InRange(frames[^1].Stamp - exact, -step, step);
     }
