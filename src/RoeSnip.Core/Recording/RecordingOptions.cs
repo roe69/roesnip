@@ -6,9 +6,6 @@ public enum Mp4RateControl { Auto, ConstantQuality, Bitrate }
 /// <summary>Which H.264 encoder to prefer. Auto = hardware when one works, else software.</summary>
 public enum Mp4EncoderChoice { Auto, Hardware, Software }
 
-/// <summary>GIF dithering. Ordered = 4x4 Bayer; the diffusion modes spread the error to neighbours.</summary>
-public enum GifDitherMode { Auto, None, Ordered, FloydSteinberg, SierraLite }
-
 /// <summary>Advanced recording options from Settings, resolved once per take and handed to the
 /// encoders. Every field has a neutral value that keeps today's behaviour, so an encoder that does
 /// not support a knob ignores it. Callers pass <see cref="Clamped"/> values.</summary>
@@ -41,11 +38,49 @@ public sealed record RecordingOptions
     // ---------- GIF ----------
     /// <summary>Palette size cap, 2..256; 0 = the size tier's own.</summary>
     public int GifColors { get; init; } = 0;
-    public GifDitherMode GifDither { get; init; } = GifDitherMode.Auto;
+    /// <summary>null = Auto: the size tier's own dither.</summary>
+    public Gif.GifDitherMode? GifDither { get; init; } = null;
     /// <summary>Dither strength 0..100 for the diffusion modes.</summary>
     public int GifDitherStrength { get; init; } = 80;
     /// <summary>NETSCAPE loop count, 0 = forever.</summary>
     public int GifLoopCount { get; init; } = 0;
+
+    /// <summary>Builds the take's options from the persisted settings fields (strings parse
+    /// fail-safe to the neutral value), clamped.</summary>
+    public static RecordingOptions FromSettings(IRecordingOptionSettings s) => new RecordingOptions
+    {
+        RateControl = ParseEnum(s.RecRateControl, Mp4RateControl.Auto),
+        Quality = s.RecQuality,
+        BitrateKbps = s.RecBitrateKbps,
+        Encoder = ParseEnum(s.RecEncoder, Mp4EncoderChoice.Auto),
+        KeyframeSeconds = s.RecKeyframeSeconds,
+        AudioBitrateKbps = s.RecAudioBitrateKbps,
+        ScalePercent = s.RecScalePercent,
+        ShowCursor = s.RecShowCursor,
+        CountdownSeconds = s.RecCountdownSeconds,
+        MaxDurationSeconds = s.RecMaxDurationSeconds,
+        GifColors = s.RecGifColors,
+        GifDither = Enum.TryParse(s.RecGifDither, true, out Gif.GifDitherMode d) && Enum.IsDefined(d) ? d : null,
+        GifDitherStrength = s.RecGifDitherStrength,
+        GifLoopCount = s.RecGifLoopCount,
+    }.Clamped();
+
+    private static T ParseEnum<T>(string? text, T fallback) where T : struct, Enum =>
+        Enum.TryParse(text, true, out T v) && Enum.IsDefined(v) ? v : fallback;
+
+    /// <summary>The take's GIF encoder options on top of a size tier's: colours, dither, strength
+    /// and loop count override the tier only when the user set them (Auto / 0 keep the tier's).
+    /// Scale is applied by the caller's downsample, not here.</summary>
+    public Gif.GifEncoderOptions ApplyToGif(Gif.GifEncoderOptions tier)
+    {
+        var o = tier;
+        if (GifColors > 0) o = o with { MaxPaletteColors = Math.Min(255, GifColors) };
+        if (GifDither is { } mode)
+        {
+            o = o with { DitherMode = mode, DitherStrength = GifDitherStrength / 100.0 };
+        }
+        return o with { LoopCount = GifLoopCount };
+    }
 
     public int GopFrames(int fps) => Math.Max(1, (int)Math.Round(fps * KeyframeSeconds));
 
@@ -76,4 +111,24 @@ public sealed record RecordingOptions
         GifDitherStrength = Math.Clamp(GifDitherStrength, 0, 100),
         GifLoopCount = Math.Clamp(GifLoopCount, 0, 65535),
     };
+}
+
+/// <summary>The persisted Recording settings, implemented by both apps' settings records so
+/// <see cref="RecordingOptions.FromSettings"/> reads either. Enums are stored as their names.</summary>
+public interface IRecordingOptionSettings
+{
+    string RecRateControl { get; }
+    int RecQuality { get; }
+    int RecBitrateKbps { get; }
+    string RecEncoder { get; }
+    double RecKeyframeSeconds { get; }
+    int RecAudioBitrateKbps { get; }
+    int RecScalePercent { get; }
+    bool RecShowCursor { get; }
+    int RecCountdownSeconds { get; }
+    int RecMaxDurationSeconds { get; }
+    int RecGifColors { get; }
+    string RecGifDither { get; }
+    int RecGifDitherStrength { get; }
+    int RecGifLoopCount { get; }
 }

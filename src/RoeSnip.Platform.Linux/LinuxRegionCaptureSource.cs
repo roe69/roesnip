@@ -63,6 +63,9 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
     /// <summary>The take's fixed tone-map options, used for every frame of an HDR stream.</summary>
     public void SetToneMap(ToneMapOptions options) => _toneMap = options;
 
+    private volatile bool _showCursor = true;
+    public void SetShowCursor(bool show) => _showCursor = show;
+
     /// <summary>A screencast-backed source, or the portable polled source when no stream for the
     /// monitor can be opened (the polled one then goes through the capture backend).</summary>
     public static IRegionCaptureSource Create(MonitorInfo monitor, RectPhysical selectionPx, int targetFps)
@@ -219,7 +222,7 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
                 lastSequence = sequence;
                 lastPacked = packed;
                 lastCursor = cursor;
-                if (cursor is { Valid: true, Sprite: { } sprite })
+                if (_showCursor && cursor is { Valid: true, Sprite: { } sprite })
                 {
                     var (mx, my) = ScreenCastCursor.ToMonitorPx(cursor, _monitor);
                     CursorCompositor.Draw(pixels, _width, _height, sprite, mx - left, my - top);

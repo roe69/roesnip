@@ -103,6 +103,9 @@ public sealed class MacRegionCaptureSource : IRegionCaptureSource
         _server.Exited += OnHelperExited;
     }
 
+    private volatile bool _showCursor = true;
+    public void SetShowCursor(bool show) => _showCursor = show;
+
     public bool Paused
     {
         get => _paused;
@@ -290,7 +293,7 @@ public sealed class MacRegionCaptureSource : IRegionCaptureSource
             CapturedFrame frame;
             try
             {
-                if (cursor is { OnDisplay: true } on && sprite is not null)
+                if (_showCursor && cursor is { OnDisplay: true } on && sprite is not null)
                 {
                     CursorCompositor.Draw(raw.Pixels, raw.FormatCode == 1 ? FrameFormat.Fp16ScRgb : FrameFormat.Bgra8Srgb,
                         raw.Width, raw.Height, raw.Stride, 1.0, sprite, on.X - left, on.Y - top);

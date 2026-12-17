@@ -4,7 +4,7 @@ namespace RoeSnip.Core.Settings;
 /// into Core (see docs/architecture.md, Projects).
 /// HotkeyModifiers/HotkeyVirtualKey remain Windows VK/MOD_* values in shape; the
 /// hotkey code interprets (or ignores) them per OS.</summary>
-public sealed record RoeSnipSettings
+public sealed record RoeSnipSettings : Recording.IRecordingOptionSettings
 {
     public int SchemaVersion { get; init; } = 1;
     public uint HotkeyModifiers { get; init; } = HotkeyDefaults.Modifiers;
@@ -179,6 +179,22 @@ public sealed record RoeSnipSettings
     /// effectively-never-periodic to hourly checking is the intended fix, not a migration to write
     /// code for.</summary>
     public string UpdateCheckFrequency { get; init; } = "Hourly";
+
+    // ---------- Advanced recording options (Settings > Recording); see RecordingOptions ----------
+    public string RecRateControl { get; init; } = "Auto";   // Auto | ConstantQuality | Bitrate
+    public int RecQuality { get; init; } = 20;              // 1 best .. 51 worst
+    public int RecBitrateKbps { get; init; } = 16000;
+    public string RecEncoder { get; init; } = "Auto";       // Auto | Hardware | Software
+    public double RecKeyframeSeconds { get; init; } = 2.0;
+    public int RecAudioBitrateKbps { get; init; } = 160;
+    public int RecScalePercent { get; init; } = 100;
+    public bool RecShowCursor { get; init; } = true;
+    public int RecCountdownSeconds { get; init; } = 0;
+    public int RecMaxDurationSeconds { get; init; } = 0;    // 0 = no limit
+    public int RecGifColors { get; init; } = 0;             // 0 = the size tier's own
+    public string RecGifDither { get; init; } = "Auto";     // Auto | None | Ordered | FloydSteinberg | SierraLite
+    public int RecGifDitherStrength { get; init; } = 80;
+    public int RecGifLoopCount { get; init; } = 0;          // NETSCAPE count, 0 = forever
 
     public static RoeSnipSettings Default { get; } = new();
 
