@@ -1756,6 +1756,13 @@ public partial class OverlayWindow : Window
         RectPhysical? monitorRelativeRect, bool isSpanning, bool isPrimary, RectPhysical? virtualRectForLabel,
         SelectionEdges realEdges = SelectionEdges.All, bool dragInProgress = false)
     {
+        // Every mouse move of a drag lands here on EVERY window (OnSpanningCandidate); a window
+        // whose slice did not change (the other monitors) must not invalidate or rebuild the dim.
+        bool unchanged = _selectionPx == monitorRelativeRect
+            && _isSpanningSelection == isSpanning && _isSpanningPrimary == isPrimary
+            && _spanningVirtualRectPx == virtualRectForLabel
+            && _suppressToolbarForSpanningDrag == dragInProgress
+            && Adorner.RealEdges == (isSpanning ? realEdges : SelectionEdges.All);
         _isSpanningSelection = isSpanning;
         _isSpanningPrimary = isPrimary;
         _spanningVirtualRectPx = virtualRectForLabel;
@@ -1765,6 +1772,10 @@ public partial class OverlayWindow : Window
         Adorner.OverrideSizeLabel = isSpanning && isPrimary && virtualRectForLabel is { } v
             ? string.Create(CultureInfo.InvariantCulture, $"{v.Width} x {v.Height}")
             : null;
+        if (unchanged)
+        {
+            return;
+        }
         if (isSpanning)
         {
             // Belt-and-braces (the toolbar already hides every drawing tool while spanning - see
@@ -1799,19 +1810,32 @@ public partial class OverlayWindow : Window
     {
         double w = ActualWidth > 0 ? ActualWidth : _frame.Width / Math.Max(_scaleX, 1e-6);
         double h = ActualHeight > 0 ? ActualHeight : _frame.Height / Math.Max(_scaleY, 1e-6);
-        var outer = new RectangleGeometry(new Rect(0, 0, w, h));
-
+        var outer = new Rect(0, 0, w, h);
+        var hole = Rect.Empty; // adds nothing to the even-odd fill
         if (_selectionPx is { } sel)
         {
             var n = sel.Normalized();
-            var holeDip = new Rect(n.Left / _scaleX, n.Top / _scaleY, n.Width / _scaleX, n.Height / _scaleY);
-            DimPath.Data = new CombinedGeometry(GeometryCombineMode.Exclude, outer, new RectangleGeometry(holeDip));
+            hole = new Rect(n.Left / _scaleX, n.Top / _scaleY, n.Width / _scaleX, n.Height / _scaleY);
         }
-        else
+
+        if (DimPath.Data is not null && outer == _dimOuterDip && hole == _dimHoleDip)
         {
-            DimPath.Data = outer;
+            return;
         }
+        _dimOuterDip = outer;
+        _dimHoleDip = hole;
+        // Even-odd of two rects = the dim with a hole, without a boolean geometry op per move.
+        var group = new GeometryGroup { FillRule = FillRule.EvenOdd };
+        group.Children.Add(new RectangleGeometry(outer));
+        if (!hole.IsEmpty)
+        {
+            group.Children.Add(new RectangleGeometry(hole));
+        }
+        DimPath.Data = group;
     }
+
+    private Rect _dimOuterDip;
+    private Rect _dimHoleDip;
 
     private void UpdateToolbarPlacement()
     {
