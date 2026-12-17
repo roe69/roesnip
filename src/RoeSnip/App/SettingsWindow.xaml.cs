@@ -10,6 +10,8 @@ using RoeSnip.Core.Sharing;
 using RoeSnip.Core.Updates;
 using RoeSnip.Interop;
 using KeyEventArgs = System.Windows.Input.KeyEventArgs;
+using ComboBox = System.Windows.Controls.ComboBox;
+using ComboBoxItem = System.Windows.Controls.ComboBoxItem;
 
 namespace RoeSnip.App;
 
