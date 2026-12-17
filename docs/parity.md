@@ -2231,3 +2231,11 @@ because a correct implementation needs live hardware this repo cannot exercise.
   aborts it), stop-after soft-stops to review, the pointer switch is WGC / compositor / helper
   per source. GIF loop is the NETSCAPE repeat count: "Forever" is 0, "Repeat once" plays the clip twice.
   Automation: `state.recording` and `recopts` (docs/testing.md).
+- [x] 46-drag-pointer-sampling (code landed, not built or run on any OS): Linux overlay drags (new
+  selection, move, resize, annotation, loupe follow) also read the pointer once per rendered frame
+  (`Platform.Linux/X11PointerSampler.cs`, XQueryPointer on the overlay's own X connection) and feed it
+  through the PointerMoved handler when it moved (`Core/Overlay/PointerSampleGate.cs`), because
+  XWayland delivered only ~54 moves/s on a 180 Hz monitor. The drag log line ends `sampled N`.
+  Windows (WPF and Avalonia-win) get WM_MOUSEMOVE at full rate: no change. macOS: not changed, no
+  throttling measured there (unverified; NSEvent.mouseLocation per frame is the fallback if a Mac
+  shows a low `moves` rate in the drag log).
