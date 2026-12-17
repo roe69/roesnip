@@ -52,11 +52,15 @@ public sealed class CapturedFrame : IDisposable
     public double SdrWhiteInBufferUnits { get; }
 
     private byte[]? _pixels;
+    private Action<byte[]>? _release;
 
+    /// <param name="release">Called once with the pixel array on Dispose (a pooled buffer goes back);
+    /// nothing may read the frame after Dispose.</param>
     public CapturedFrame(
         FrameFormat format, int width, int height, int stride, byte[] pixels,
-        MonitorInfo monitor, double sdrWhiteInBufferUnits)
+        MonitorInfo monitor, double sdrWhiteInBufferUnits, Action<byte[]>? release = null)
     {
+        _release = release;
         Format = format;
         Width = width;
         Height = height;
@@ -113,5 +117,9 @@ public sealed class CapturedFrame : IDisposable
         return bufferMax / SdrWhiteInBufferUnits * Monitor.SdrWhiteNits;
     }
 
-    public void Dispose() => _pixels = null;
+    public void Dispose()
+    {
+        var pixels = System.Threading.Interlocked.Exchange(ref _pixels, null);
+        if (pixels is not null) System.Threading.Interlocked.Exchange(ref _release, null)?.Invoke(pixels);
+    }
 }

@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Text;
+using RoeSnip.Core.Capture;
+using RoeSnip.Core.Color;
 using RoeSnip.Core.Diagnostics;
 
 namespace RoeSnip.Platform.Linux;
@@ -52,6 +54,8 @@ internal sealed unsafe class DmaBufGl : IDisposable
     private IntPtr _fnCreateImage, _fnDestroyImage, _fnTargetTexture, _fnQueryModifiers;
     private uint _program, _srcLocation;
     private bool _readHalf;
+    private uint _toneProgram, _reduceProgram;
+    private string? _toneError; // set once when the recording shaders fail to build
 
     public string DisplayKind { get; private set; } = "";
 
@@ -297,6 +301,10 @@ internal sealed unsafe class DmaBufGl : IDisposable
     public sealed class Target
     {
         internal uint Texture, Fbo, SrcTexture;
+        // Recording tone-map pass: region-sized RGBA8 target and the block-max reduction target.
+        internal uint ToneTex, ToneFbo, ReduceTex, ReduceFbo;
+        internal int ToneW, ToneH;
+        internal float[]? ReduceBuf;
         public int Width { get; internal set; }
         public int Height { get; internal set; }
         /// <summary>Presentation ns of the frame drawn into this target, set on the GL thread.</summary>
@@ -364,6 +372,7 @@ internal sealed unsafe class DmaBufGl : IDisposable
                 glDeleteFramebuffers(1, &fbo);
                 glDeleteTextures(1, &tex);
                 glDeleteTextures(1, &src);
+                DeleteToneTargets(t);
             });
         }
         catch { /* context gone */ }
@@ -481,6 +490,147 @@ internal sealed unsafe class DmaBufGl : IDisposable
         return error;
     }
 
+    /// <summary>Recording copy: tone-maps the region at (x, y) of the RGBA16F PQ BT.2020 target on the
+    /// GPU with the take's fixed options (the <see cref="PqSdrMath"/> shader) and reads it back as tight
+    /// B,G,R,A bytes into <paramref name="dest"/> - 4x fewer bytes than the half readback and no CPU
+    /// convert. Null on success, else the reason (the caller then stays on the CPU path).</summary>
+    public string? ReadToneMapped(Target t, int x, int y, int width, int height, ToneMapOptions opts,
+        MonitorInfo monitor, byte[] dest)
+    {
+        if (dest.Length < width * height * 4) return "destination too small";
+        string? error = null;
+        Invoke(() => error = ToneMapOnThread(t, x, y, width, height, opts, monitor, dest));
+        return error;
+    }
+
+    private string? ToneMapOnThread(Target t, int x, int y, int width, int height, ToneMapOptions opts,
+        MonitorInfo monitor, byte[] dest)
+    {
+        if (_toneProgram == 0 && _toneError is null)
+        {
+            _toneError = BuildToneProgram();
+        }
+        if (_toneError is not null) return _toneError;
+        int rw = (width + RecordingToneShader.ReduceBlock - 1) / RecordingToneShader.ReduceBlock;
+        int rh = (height + RecordingToneShader.ReduceBlock - 1) / RecordingToneShader.ReduceBlock;
+        if (t.ToneW != width || t.ToneH != height || t.ToneFbo == 0)
+        {
+            DeleteToneTargets(t);
+            string? setup = CreateToneTargets(t, width, height, rw, rh);
+            if (setup is not null)
+            {
+                DeleteToneTargets(t);
+                return setup;
+            }
+        }
+
+        glActiveTexture(0x84C0);
+        glBindTexture(Texture2D, t.Texture);
+
+        // Pass 1: the frame max M, which ToneMapper uses to decide whole-frame pass-through.
+        glBindFramebuffer(Framebuffer, t.ReduceFbo);
+        glViewport(0, 0, rw, rh);
+        glUseProgram(_reduceProgram);
+        glUniform1i(glGetUniformLocation(_reduceProgram, "src"), 0);
+        glUniform2i(glGetUniformLocation(_reduceProgram, "origin"), x, y);
+        glUniform2i(glGetUniformLocation(_reduceProgram, "size"), width, height);
+        glDrawArrays(Triangles, 0, 3);
+        var buf = t.ReduceBuf ??= new float[rw * rh * 4];
+        glPixelStorei(0x0D05, 1); // GL_PACK_ALIGNMENT
+        fixed (float* f = buf) glReadPixels(0, 0, rw, rh, Rgba, Float, (IntPtr)f);
+        float max = 0f;
+        for (int i = 0; i < rw * rh; i++)
+        {
+            if (buf[i * 4] > max) max = buf[i * 4];
+        }
+        var (knee, peak, passThrough) = ToneMapper.ComputeCurveParams(max, opts, monitor);
+
+        // Pass 2: tone map into the RGBA8 target and read it back.
+        glBindFramebuffer(Framebuffer, t.ToneFbo);
+        glViewport(0, 0, width, height);
+        glUseProgram(_toneProgram);
+        glUniform1i(glGetUniformLocation(_toneProgram, "src"), 0);
+        glUniform2i(glGetUniformLocation(_toneProgram, "origin"), x, y);
+        glUniform1f(glGetUniformLocation(_toneProgram, "knee"), (float)knee);
+        glUniform1f(glGetUniformLocation(_toneProgram, "peak"), (float)peak);
+        glUniform1i(glGetUniformLocation(_toneProgram, "passThrough"), passThrough ? 1 : 0);
+        glDrawArrays(Triangles, 0, 3);
+        fixed (byte* d = dest) glReadPixels(0, 0, width, height, Rgba, UnsignedByte, (IntPtr)d);
+        t.ReadPresentedNs = t.PresentedNs;
+        int err = glGetError();
+        return err != 0 ? $"GL error 0x{err:X} in the recording tone map" : null;
+    }
+
+    private string? BuildToneProgram()
+    {
+        string? e = LinkProgram(RecordingToneShader.ReduceFragment(), out uint reduce);
+        if (e is not null) return "reduce " + e;
+        e = LinkProgram(RecordingToneShader.ToneFragment(), out uint tone);
+        if (e is not null) return "tone " + e;
+        _reduceProgram = reduce;
+        _toneProgram = tone;
+        return null;
+    }
+
+    private static string? LinkProgram(string fragmentSource, out uint program)
+    {
+        program = 0;
+        uint v = Compile(VertexShader, RecordingToneShader.Vertex, out string? e1);
+        uint f = Compile(FragmentShader, fragmentSource, out string? e2);
+        if (e1 is not null || e2 is not null) return "shader: " + (e1 ?? e2);
+        uint p = glCreateProgram();
+        glAttachShader(p, v);
+        glAttachShader(p, f);
+        glLinkProgram(p);
+        int ok;
+        glGetProgramiv(p, LinkStatus, &ok);
+        if (ok == 0) return "shader link failed";
+        program = p;
+        return null;
+    }
+
+    private static string? CreateToneTargets(Target t, int width, int height, int rw, int rh)
+    {
+        uint tex, fbo;
+        glGenTextures(1, &tex);
+        glBindTexture(Texture2D, tex);
+        glTexImage2D(Texture2D, 0, Rgba8, width, height, 0, Rgba, UnsignedByte, IntPtr.Zero);
+        glGenFramebuffers(1, &fbo);
+        glBindFramebuffer(Framebuffer, fbo);
+        glFramebufferTexture2D(Framebuffer, ColorAttachment0, Texture2D, tex, 0);
+        t.ToneTex = tex;
+        t.ToneFbo = fbo;
+        int status = glCheckFramebufferStatus(Framebuffer);
+        if (status != FramebufferComplete) return $"RGBA8 framebuffer incomplete (0x{status:X})";
+
+        glGenTextures(1, &tex);
+        glBindTexture(Texture2D, tex);
+        glTexImage2D(Texture2D, 0, Rgba16F, rw, rh, 0, Rgba, HalfFloat, IntPtr.Zero);
+        glGenFramebuffers(1, &fbo);
+        glBindFramebuffer(Framebuffer, fbo);
+        glFramebufferTexture2D(Framebuffer, ColorAttachment0, Texture2D, tex, 0);
+        t.ReduceTex = tex;
+        t.ReduceFbo = fbo;
+        status = glCheckFramebufferStatus(Framebuffer);
+        if (status != FramebufferComplete) return $"reduce framebuffer incomplete (0x{status:X})";
+        t.ToneW = width;
+        t.ToneH = height;
+        t.ReduceBuf = null;
+        return null;
+    }
+
+    private static void DeleteToneTargets(Target t)
+    {
+        uint a = t.ToneTex, b = t.ToneFbo, c = t.ReduceTex, d = t.ReduceFbo;
+        if (b != 0) glDeleteFramebuffers(1, &b);
+        if (d != 0) glDeleteFramebuffers(1, &d);
+        if (a != 0) glDeleteTextures(1, &a);
+        if (c != 0) glDeleteTextures(1, &c);
+        t.ToneTex = t.ToneFbo = t.ReduceTex = t.ReduceFbo = 0;
+        t.ToneW = t.ToneH = 0;
+        t.ReduceBuf = null;
+    }
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
@@ -546,4 +696,6 @@ internal sealed unsafe class DmaBufGl : IDisposable
     [DllImport(GlLib)] private static extern void glGetProgramiv(uint program, int pname, int* value);
     [DllImport(GlLib)] private static extern int glGetUniformLocation(uint program, [MarshalAs(UnmanagedType.LPStr)] string name);
     [DllImport(GlLib)] private static extern void glUniform1i(int location, int value);
+    [DllImport(GlLib)] private static extern void glUniform1f(int location, float value);
+    [DllImport(GlLib)] private static extern void glUniform2i(int location, int x, int y);
 }

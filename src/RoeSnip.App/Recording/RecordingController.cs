@@ -377,7 +377,7 @@ public sealed class RecordingSession
             {
                 _captureMonitor = intersecting[0];
                 _fixedToneMapOpts = ComputeFixedToneMapOpts(_captureMonitor);
-                _recorder = new RegionRecorder(_captureMonitor, MultiMonitorRecording.ToMonitorRelative(selectionAbs, _captureMonitor), _targetFps);
+                _recorder = new RegionRecorder(_captureMonitor, MultiMonitorRecording.ToMonitorRelative(selectionAbs, _captureMonitor), _targetFps, _fixedToneMapOpts);
                 _recorder.Faulted += OnRecorderFaulted;
             }
             // A spanning take's recorders start below, once the encoder can take frames.
@@ -524,7 +524,8 @@ public sealed class RecordingSession
         RegionRecorder next;
         try
         {
-            next = new RegionRecorder(dest, MultiMonitorRecording.ToMonitorRelative(clamped, dest), _targetFps);
+            next = new RegionRecorder(dest, MultiMonitorRecording.ToMonitorRelative(clamped, dest), _targetFps,
+                ComputeFixedToneMapOpts(dest));
             next.Faulted += OnRecorderFaulted;
             next.Paused = _paused; // a handoff while reviewing must not start capturing
             next.Start();
@@ -564,7 +565,7 @@ public sealed class RecordingSession
         {
             for (int i = 0; i < slots.Length; i++)
             {
-                recorders[i] = new RegionRecorder(slots[i].Monitor, slots[i].MonitorRelativeCrop, _targetFps);
+                recorders[i] = new RegionRecorder(slots[i].Monitor, slots[i].MonitorRelativeCrop, _targetFps, slots[i].ToneMap);
                 recorders[i].Faulted += OnRecorderFaulted;
                 recorders[i].Paused = _paused;
             }

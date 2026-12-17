@@ -65,6 +65,10 @@ public interface IRegionCaptureSource : IDisposable
     /// one arrives (the Windows staging ring) pushes it out now, so a static monitor's part of the
     /// canvas is not left black. True when a frame was queued.</summary>
     bool TryFlushPendingInitialFrame() => false;
+
+    /// <summary>The take's fixed tone-map options, for a source that tone-maps on its own side (Linux
+    /// GPU path); other sources ignore it - the encoder loop tone-maps their raw frames.</summary>
+    void SetToneMap(RoeSnip.Core.Color.ToneMapOptions options) { }
 }
 
 /// <summary>Where the pointer is (hotspot, virtual-desktop physical px) and what it looks like, for

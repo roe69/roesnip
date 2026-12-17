@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Threading.Channels;
 using RoeSnip.Core.Capture;
+using RoeSnip.Core.Color;
 using RoeSnip.Core.Diagnostics;
 using RoeSnip.Core.Recording;
 
@@ -44,8 +45,23 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
             FullMode = BoundedChannelFullMode.DropOldest,
             SingleReader = true,
             SingleWriter = true,
-        }, static dropped => dropped.Frame.Dispose());
+        }, dropped =>
+        {
+            dropped.Frame.Dispose();
+            Interlocked.Increment(ref _dropped);
+        });
+        _pool = new FrameBufferPool(_width * _height * 4);
     }
+
+    // Frames hand their array back on Dispose, so a buffer is never rewritten while the channel, the
+    // encoder loop or its raw baseline still holds the frame.
+    private readonly FrameBufferPool _pool;
+    private readonly RecordingPumpStats _stats = new();
+    private int _dropped;
+    private ToneMapOptions _toneMap = new(0.90, null, 1e-3);
+
+    /// <summary>The take's fixed tone-map options, used for every frame of an HDR stream.</summary>
+    public void SetToneMap(ToneMapOptions options) => _toneMap = options;
 
     /// <summary>A screencast-backed source, or the portable polled source when no stream for the
     /// monitor can be opened (the polled one then goes through the capture backend).</summary>
@@ -101,6 +117,8 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
         _pump = new Thread(PumpLoop) { IsBackground = true, Name = "RoeSnip-ScreenCastRegionCapture" };
         _pump.Start();
     }
+
+    private static double Ms(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
 
     private void PumpLoop()
     {
@@ -176,13 +194,16 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
                 }
 
                 int left = (int)(packed >> 32), top = (int)(uint)packed;
-                var pixels = new byte[_width * _height * 4];
-                if (!stream.TryCopy(left, top, _width, _height, _monitor.BoundsPx.Width, _monitor.BoundsPx.Height,
-                        pixels, out long sequence, out long presentedNs, out _))
+                long t0 = Stopwatch.GetTimestamp();
+                var pixels = _pool.Rent();
+                if (!stream.TryCopyRecording(left, top, _width, _height, _monitor.BoundsPx.Width, _monitor.BoundsPx.Height,
+                        _toneMap, pixels, out long sequence, out long presentedNs, out _))
                 {
+                    _pool.Return(pixels);
                     Thread.Sleep(pollMs);
                     continue;
                 }
+                long t1 = Stopwatch.GetTimestamp();
                 // The read can hold a newer frame than the one judged due; stamp what was read.
                 long copiedPts = sequence != lastSequence && !moved ? SpaFrameClock.ToTicks(presentedNs) : 0;
                 if (notes is not null)
@@ -204,11 +225,14 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
                     CursorCompositor.Draw(pixels, _width, _height, sprite, mx - left, my - top);
                 }
                 var frame = new CapturedFrame(FrameFormat.Bgra8Srgb, _width, _height, _width * 4, pixels,
-                    _monitor, sdrWhiteInBufferUnits: 1.0);
+                    _monitor, sdrWhiteInBufferUnits: 1.0, _pool.Return);
                 if (!_queue.Writer.TryWrite(new RegionCaptureFrame(frame, stamp, schedule.Pacing)))
                 {
                     frame.Dispose();
                 }
+                long t2 = Stopwatch.GetTimestamp();
+                // convert = cursor + hand-off here; the stream's own colour work is inside readback.
+                _stats.Add(Ms(t1 - t0), Ms(t2 - t1), Ms(t2 - t0));
             }
         }
         catch (Exception ex)
@@ -217,6 +241,7 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
         }
         finally
         {
+            FileLog.Write("RoeSnip: " + _stats.Summary(Volatile.Read(ref _dropped)));
             if (notes is not null)
             {
                 // Missed = queued by mutter, never dequeued here (consumer-side loss); frames mutter

@@ -38,9 +38,11 @@ internal sealed class RegionRecorder : IDisposable
         remove => _source.Faulted -= value;
     }
 
-    public RegionRecorder(MonitorInfo monitor, RectPhysical selectionPx, int targetFps)
+    public RegionRecorder(MonitorInfo monitor, RectPhysical selectionPx, int targetFps,
+        RoeSnip.Core.Color.ToneMapOptions toneMap)
     {
         _source = RegionCaptureSourceRegistry.Create(monitor, selectionPx, targetFps);
+        _source.SetToneMap(toneMap);
     }
 
     public ChannelReader<RegionCaptureFrame> Frames => _source.Frames;

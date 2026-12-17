@@ -579,9 +579,24 @@ internal sealed unsafe class HdrScreenCastStream : IScreenCastStream
         return frame;
     }
 
-    /// <summary>Recording path: the region tone-mapped to BGRA8 with the Core tone-mapper.</summary>
+    /// <summary>Snapshot copy: the region tone-mapped to BGRA8 with the Core tone-mapper (per-frame options).</summary>
     public bool TryCopy(int srcLeft, int srcTop, int outWidth, int outHeight,
         int monitorWidth, int monitorHeight, byte[] dest, out long sequence, out long presentedNs, out string? sizeNote)
+        => CopyRegion(srcLeft, srcTop, outWidth, outHeight, monitorWidth, monitorHeight, null, dest,
+            out sequence, out presentedNs, out sizeNote);
+
+    /// <summary>Recording copy: the take's fixed options, tone-mapped on the GPU when it can.</summary>
+    public bool TryCopyRecording(int srcLeft, int srcTop, int outWidth, int outHeight,
+        int monitorWidth, int monitorHeight, ToneMapOptions toneMap, byte[] dest,
+        out long sequence, out long presentedNs, out string? sizeNote)
+        => CopyRegion(srcLeft, srcTop, outWidth, outHeight, monitorWidth, monitorHeight, toneMap, dest,
+            out sequence, out presentedNs, out sizeNote);
+
+    private bool _gpuToneOff;
+
+    private bool CopyRegion(int srcLeft, int srcTop, int outWidth, int outHeight,
+        int monitorWidth, int monitorHeight, ToneMapOptions? toneMap, byte[] dest,
+        out long sequence, out long presentedNs, out string? sizeNote)
     {
         sizeNote = null;
         presentedNs = 0;
@@ -601,6 +616,17 @@ internal sealed unsafe class HdrScreenCastStream : IScreenCastStream
                 left = Math.Clamp(srcLeft, 0, Math.Max(0, bw - outWidth));
                 top = Math.Clamp(srcTop, 0, Math.Max(0, bh - outHeight));
                 int w = Math.Min(outWidth, bw - left), h = Math.Min(outHeight, bh - top);
+                if (toneMap is { } fixedOpts && !_gpuToneOff && w == outWidth && h == outHeight)
+                {
+                    string? gpuError = _owner.Gl.ReadToneMapped(_target, left, top, w, h, fixedOpts, monitor, dest);
+                    if (gpuError is null)
+                    {
+                        presentedNs = _target.ReadPresentedNs;
+                        return true;
+                    }
+                    _gpuToneOff = true;
+                    FileLog.Write($"RoeSnip: GPU tone map for recording unavailable ({gpuError}); using the CPU tone map");
+                }
                 // Reused: a fresh region-sized array per recorded frame is LOH churn (GC pauses).
                 if (_halfBuffer is null || _halfBuffer.Length != w * h * 8) _halfBuffer = new byte[w * h * 8];
                 var raw = _halfBuffer;
@@ -625,7 +651,7 @@ internal sealed unsafe class HdrScreenCastStream : IScreenCastStream
         {
             int need = frame.Width * frame.Height * 4;
             _toneBuffer = _toneBuffer is { } tb && tb.Length == need ? tb : new byte[need];
-            var sdr = ToneMapper.MapToSdr(frame, new ToneMapOptions(), _toneBuffer);
+            var sdr = ToneMapper.MapToSdr(frame, toneMap ?? new ToneMapOptions(), _toneBuffer);
             int w = Math.Min(outWidth, frame.Width - left), h = Math.Min(outHeight, frame.Height - top);
             for (int y = 0; y < h; y++)
             {
