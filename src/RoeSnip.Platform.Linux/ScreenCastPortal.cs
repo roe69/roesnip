@@ -35,6 +35,12 @@ internal sealed class PortalResponseException : Exception
         => Response = response;
 }
 
+/// <summary>A portal Request nobody answered in time (its request was closed).</summary>
+internal sealed class PortalTimeoutException : TimeoutException
+{
+    public PortalTimeoutException(string message) : base(message) { }
+}
+
 /// <summary>The org.freedesktop.portal.Request dance shared by every ScreenCast step, plus the
 /// variant decoding for the streams result.</summary>
 internal static class ScreenCastPortal
@@ -60,6 +66,7 @@ internal static class ScreenCastPortal
             TaskCreationOptions.RunContinuationsAsynchronously);
 
         IDisposable? watcher = null;
+        ObjectPath? requestPath = null;
         try
         {
             watcher = await connection.CreateProxy<IPortalRequest>(Service, expected)
@@ -67,6 +74,7 @@ internal static class ScreenCastPortal
                 .ConfigureAwait(false);
 
             ObjectPath actual = await call(token).ConfigureAwait(false);
+            requestPath = actual;
             if (actual.ToString() != expected.ToString())
             {
                 watcher.Dispose();
@@ -77,7 +85,10 @@ internal static class ScreenCastPortal
 
             if (await Task.WhenAny(response.Task, Task.Delay(timeout)).ConfigureAwait(false) != response.Task)
             {
-                throw new TimeoutException($"{step} got no portal response within {timeout.TotalSeconds:F0}s");
+                // Request.Close takes down any dialog the unanswered request opened.
+                try { await connection.CreateProxy<IPortalRequest>(Service, requestPath ?? expected).CloseAsync().ConfigureAwait(false); }
+                catch { /* already answered or gone */ }
+                throw new PortalTimeoutException($"{step} got no portal response within {timeout.TotalSeconds:F0}s");
             }
             var (code, results) = await response.Task.ConfigureAwait(false);
             if (code != 0)

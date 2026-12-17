@@ -157,6 +157,12 @@ public sealed class TrayApp : ITrayNotifier
                 FileLog.Write("RoeSnip: could not take over from the running instance; leaving it in place.");
                 return 0;
             }
+#if LINUX_BACKEND
+            if (OperatingSystem.IsLinux())
+            {
+                RoeSnip.Platform.Linux.ScreenCastMonitorWatch.NoteTookOver();
+            }
+#endif
         }
 
         s_initialAction = initialAction;
@@ -311,6 +317,8 @@ public sealed class TrayApp : ITrayNotifier
         // runs on its own background thread so it can never delay the tray icon/pipe listener
         // above coming up, and never blocks (or is blocked by) the PrintScreen consent flow below.
         StartWarmup();
+        RoeSnip.Core.Capture.ScreenAccessWait.Waiting += OnWaitingForScreenAccess;
+        RoeSnip.Core.Capture.ScreenAccessWait.HideOwnWindows = HideOwnWindowsForCapture;
 
         Dispatcher.UIThread.Post(() => _ = CompleteStartupAsync());
     }
@@ -502,6 +510,31 @@ public sealed class TrayApp : ITrayNotifier
         {
             _shareRequestInFlight = false;
         }
+    }
+
+    private long _accessToastTick;
+
+    /// <summary>A user's capture has waited a moment for the screencast to open (silent restore or
+    /// share dialog): say so instead of letting it end in "Capture failed".</summary>
+    private void OnWaitingForScreenAccess()
+    {
+        long now = Environment.TickCount64;
+        long last = Interlocked.Exchange(ref _accessToastTick, now);
+        if (last != 0 && now - last < 15000) { Interlocked.Exchange(ref _accessToastTick, last); return; }
+        Dispatcher.UIThread.Post(() => ShowToast(
+            "Waiting for screen access... If a share dialog appears, pick Entire screen / all monitors, then Share.",
+            isError: false,
+            durationMs: 10000,
+            onClick: null));
+    }
+
+    /// <summary>Capture thread: takes the waiting toast off screen before the frame is read (it is
+    /// not reshown; its own timer closes it).</summary>
+    private void HideOwnWindowsForCapture()
+    {
+        if (Dispatcher.UIThread.CheckAccess()) return;
+        var hidden = Dispatcher.UIThread.InvokeAsync(CaptureWindowHider.HideVisible).GetAwaiter().GetResult();
+        hidden?.WaitUntilOffScreen();
     }
 
     private void OnInstanceSignal(InstanceSignal signal)
@@ -750,6 +783,7 @@ public sealed class TrayApp : ITrayNotifier
         if (OperatingSystem.IsLinux())
         {
             RoeSnip.Platform.Linux.SleepResumeWatch.Unregister();
+            RoeSnip.Platform.Linux.ScreenCastMonitorWatch.CloseForExit();
         }
 #endif
         if (_trayIcon is not null)

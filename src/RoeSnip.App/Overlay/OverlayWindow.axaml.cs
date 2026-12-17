@@ -393,6 +393,9 @@ public partial class OverlayWindow : Window
         // partway through the session, or the window was closed before ever being shown).
         Closed += (_, _) => DisposePreviewBitmap();
         Closed += (_, _) => _toolCursorCache.Dispose();
+#if LINUX_BACKEND
+        Closed += (_, _) => _pointerSampler?.Dispose();
+#endif
 
         // Tunnel-routed handlers are the Avalonia analog of WPF's Preview* events - they run
         // before any child control (toolbar buttons, text editor) sees the event.
@@ -888,7 +891,14 @@ public partial class OverlayWindow : Window
 
     // Drag smoothness numbers for the log: pointer moves handled, UI time spent in them, and frames
     // the compositor ticked while the button was down.
-    private int _dragMoves, _dragFrames;
+    private int _dragMoves, _dragFrames, _dragSampled;
+    private readonly PointerSampleGate _sampleGate = new();
+#if LINUX_BACKEND
+    // Avalonia's X11 backend delivers pointer moves at well under the frame rate on XWayland (about
+    // 54/s measured on a 180 Hz monitor), so each drag frame also reads the pointer itself.
+    private RoeSnip.Platform.Linux.X11PointerSampler? _pointerSampler;
+    private bool _pointerSamplerTried;
+#endif
     private long _dragStartTicks, _dragHandlerTicks, _dragHandlerMaxTicks;
     private bool _dragFramePending;
 
@@ -923,10 +933,33 @@ public partial class OverlayWindow : Window
         _dragFrames++;
         if (_dragMode != DragMode.None)
         {
+            SampleDragPointer();
             RequestAnimationFrame(CountDragFrame);
             return;
         }
         _dragFramePending = false;
+    }
+
+    // Fills the gaps between real pointer events with the pointer's current position, through the
+    // same handler a PointerMoved uses (screen px -> window DIPs via Avalonia's own mapping).
+    private void SampleDragPointer()
+    {
+#if LINUX_BACKEND
+        if (!OperatingSystem.IsLinux() || SessionInputSuspended)
+        {
+            return;
+        }
+        if (!_pointerSamplerTried)
+        {
+            _pointerSamplerTried = true;
+            _pointerSampler = RoeSnip.Platform.Linux.X11PointerSampler.TryOpen();
+        }
+        if (_pointerSampler is { } sampler && sampler.TryGet(out int x, out int y) && _sampleGate.Moved(x, y))
+        {
+            _dragSampled++;
+            HandlePointerMoved(this.PointToClient(new PixelPoint(x, y)), _lastKeyModifiers);
+        }
+#endif
     }
 
     private void LogDragStats(DragMode mode)
@@ -935,25 +968,29 @@ public partial class OverlayWindow : Window
         {
             double totalMs = Stopwatch.GetElapsedTime(_dragStartTicks).TotalMilliseconds;
             FileLog.Write(string.Create(CultureInfo.InvariantCulture,
-                $"RoeSnip: drag {mode} {_dragMoves} moves in {totalMs:F0} ms, handler avg {Stopwatch.GetElapsedTime(0, _dragHandlerTicks).TotalMilliseconds / _dragMoves:F2} ms max {Stopwatch.GetElapsedTime(0, _dragHandlerMaxTicks).TotalMilliseconds:F1} ms, {_dragFrames} frames ({_dragFrames * 1000.0 / Math.Max(1, totalMs):F0} fps)"));
+                $"RoeSnip: drag {mode} {_dragMoves} moves in {totalMs:F0} ms, handler avg {Stopwatch.GetElapsedTime(0, _dragHandlerTicks).TotalMilliseconds / _dragMoves:F2} ms max {Stopwatch.GetElapsedTime(0, _dragHandlerMaxTicks).TotalMilliseconds:F1} ms, {_dragFrames} frames ({_dragFrames * 1000.0 / Math.Max(1, totalMs):F0} fps), sampled {_dragSampled}"));
         }
-        _dragMoves = _dragFrames = 0;
+        _dragMoves = _dragFrames = _dragSampled = 0;
         _dragHandlerTicks = _dragHandlerMaxTicks = 0;
     }
 
-    private void OnPreviewPointerMoved(object? sender, PointerEventArgs e)
+    private void OnPreviewPointerMoved(object? sender, PointerEventArgs e) =>
+        HandlePointerMoved(e.GetPosition(this), e.KeyModifiers);
+
+    private void HandlePointerMoved(Point dip, KeyModifiers modifiers)
     {
         if (SessionInputSuspended)
         {
             return;
         }
 
-        var dip = e.GetPosition(this);
         var px = ToPhysical(dip);
         _lastHoverPx = px;
-        _lastKeyModifiers = e.KeyModifiers;
+        _lastKeyModifiers = modifiers;
         // Wayland has no global pointer query: toasts fall back to where RoeSnip last saw it.
-        AppShell.ToastAnchor.NotePointer(this.PointToScreen(dip));
+        var screenPt = this.PointToScreen(dip);
+        AppShell.ToastAnchor.NotePointer(screenPt);
+        _sampleGate.Note(screenPt.X, screenPt.Y);
 
         if (_dragMode == DragMode.ToolbarMove)
         {

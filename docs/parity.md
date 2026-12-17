@@ -2231,3 +2231,20 @@ because a correct implementation needs live hardware this repo cannot exercise.
   aborts it), stop-after soft-stops to review, the pointer switch is WGC / compositor / helper
   per source. GIF loop is the NETSCAPE repeat count: "Forever" is 0, "Repeat once" plays the clip twice.
   Automation: `state.recording` and `recopts` (docs/testing.md).
+- [x] 46-drag-pointer-sampling (code landed, not built or run on any OS): Linux overlay drags (new
+  selection, move, resize, annotation, loupe follow) also read the pointer once per rendered frame
+  (`Platform.Linux/X11PointerSampler.cs`, XQueryPointer on the overlay's own X connection) and feed it
+  through the PointerMoved handler when it moved (`Core/Overlay/PointerSampleGate.cs`), because
+  XWayland delivered only ~54 moves/s on a 180 Hz monitor. The drag log line ends `sampled N`.
+  Windows (WPF and Avalonia-win) get WM_MOUSEMOVE at full rate: no change. macOS: not changed, no
+  throttling measured there (unverified; NSEvent.mouseLocation per frame is the fallback if a Mac
+  shows a low `moves` rate in the drag log).
+- [x] 47-screen-access-wait (code landed, not built or run on any OS): Linux Wayland only. A user's
+  capture waits up to 12 s for a screencast open in flight (silent restore or share dialog) instead of
+  failing at 3 s, with a "Waiting for screen access" toast after 700 ms
+  (`Core/Capture/ScreenAccessWait.cs`, `ScreenCastSession.Acquire`). The startup restore from the token
+  never shows a dialog: no answer in 5 s cancels the portal request (Request.Close), keeps the token,
+  retries once after 3 s, then stays closed until a user capture opens it; a resident that replaced
+  another waits 3 s before its first restore and the session is closed on exit. Windows (WPF and
+  Avalonia) and macOS have no screen-share portal (WDA / WGC and ScreenCaptureKit permission come from
+  the OS without a per-session dialog): nothing to port.
