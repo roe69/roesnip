@@ -377,6 +377,7 @@ internal sealed class RecordingSession
             _outline = new RegionOutline(_allMonitors, _selectionPx);
             _outline.RegionChanged += OnRegionMoved;
             _outline.Show(); // Setup mode by default: band resizes, Shift/Ctrl inside moves
+            RoeSnip.Core.Recording.RecordLatency.Mark("outline");
 
             // Chrome's size row shows the CURRENT FORMAT's own persisted preset - GIF and MP4 keep
             // independent memory (RoeSnipSettings.GifSizePreset / Mp4SizePreset), so a take never
@@ -406,7 +407,15 @@ internal sealed class RecordingSession
             _chrome.SizePresetChanged += SetSizePreset;
             _chrome.FpsChanged += SetFps;
             _chrome.MoreOptionsRequested += () => AppComposition.OpenRecordingSettings?.Invoke();
+            RoeSnip.Core.Recording.RecordLatency.Mark("chrome");
             _chrome.Show();
+            RoeSnip.Core.Recording.RecordLatency.Mark("show");
+            // The panel is on screen once the next frame is rendered.
+            _uiDispatcher.BeginInvoke(new Action(() =>
+            {
+                RoeSnip.Core.Recording.RecordLatency.Mark("first frame");
+                RoeSnip.Core.Recording.RecordLatency.Complete();
+            }), System.Windows.Threading.DispatcherPriority.Render);
 
             FileLog.Write($"RoeSnip: recording setup opened ({_format}, {_selectionPx.Width}x{_selectionPx.Height})");
         }

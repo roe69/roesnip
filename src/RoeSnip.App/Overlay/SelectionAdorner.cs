@@ -30,6 +30,11 @@ public sealed class SelectionAdorner : Control
 
     private static readonly IBrush BadgeBackground = SelectionFrameRenderer.Brush(SelectionFrame.BadgeBackgroundArgb);
 
+    // Layout of the badge text is reused while the label is unchanged (a drag changes it per move).
+    private static Typeface? BadgeTypeface;
+    private FormattedText? _badgeText;
+    private string? _badgeLabel;
+
     public RectPhysical? SelectionPx { get; set; }
     public double DeviceScaleX { get; set; } = 1.0;
     public double DeviceScaleY { get; set; } = 1.0;
@@ -138,9 +143,14 @@ public sealed class SelectionAdorner : Control
         }
 
         string label = OverrideSizeLabel ?? string.Create(CultureInfo.InvariantCulture, $"{r.Width} x {r.Height}");
-        var typeface = new Typeface(OverlayFonts.Ui, FontStyle.Normal, FontWeight.SemiBold);
-        var formatted = new FormattedText(
-            label, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, typeface, 13.0, Brushes.White);
+        if (_badgeText is null || _badgeLabel != label)
+        {
+            _badgeText = new FormattedText(
+                label, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, BadgeTypeface ??= new Typeface(
+                    OverlayFonts.Ui, FontStyle.Normal, FontWeight.SemiBold), 13.0, Brushes.White);
+            _badgeLabel = label;
+        }
+        var formatted = _badgeText;
 
         const double badgePad = 6.0;
         double badgeX = dipRect.Left;

@@ -85,7 +85,6 @@ public sealed class RecordingChrome : Window
     private readonly TextBlock _fpsValueLabel;
     private readonly StackPanel _fpsRow;
     private readonly TextBlock _qualityHeader;
-    private readonly TextBlock _fpsHeader;
     private readonly DispatcherTimer _fpsDebounceTimer;
     private int _lastPersistedFps;
     private readonly TextBlock _estimateText;
@@ -238,7 +237,7 @@ public sealed class RecordingChrome : Window
             UpdateEstimate();
         };
 
-        _audioRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+        _audioRow = new StackPanel { Orientation = Orientation.Horizontal };
         _audioRow.Children.Add(_micToggle);
         _audioRow.Children.Add(_systemAudioToggle);
         _audioRow.IsVisible = _format == RecordingFormat.Mp4; // GIF has no audio track at all
@@ -248,7 +247,7 @@ public sealed class RecordingChrome : Window
             GifSizePreset.Max, GifSizePreset.Quality, GifSizePreset.Balanced, GifSizePreset.Compact, GifSizePreset.Minimal,
         };
         _sizeChips = new ToggleButton[_sizeChipPresets.Length];
-        _sizeRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+        _sizeRow = new StackPanel { Orientation = Orientation.Horizontal };
         for (int i = 0; i < _sizeChipPresets.Length; i++)
         {
             var preset = _sizeChipPresets[i];
@@ -269,6 +268,9 @@ public sealed class RecordingChrome : Window
             IsSnapToTickEnabled = true,
             TickFrequency = 1,
             Width = 150,
+            MinHeight = 0, // the template's default height is the empty gap above the track
+            Height = 20,
+            Margin = new Thickness(0),
             VerticalAlignment = VerticalAlignment.Center,
             Focusable = false,
         };
@@ -293,7 +295,7 @@ public sealed class RecordingChrome : Window
         _fpsDebounceTimer.Tick += (_, _) => PersistFpsNow();
         _lastPersistedFps = fps;
 
-        _fpsRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+        _fpsRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 0) };
         _fpsRow.Children.Add(_fpsSlider);
         _fpsRow.Children.Add(_fpsValueLabel);
 
@@ -301,8 +303,9 @@ public sealed class RecordingChrome : Window
         {
             FontSize = 11,
             Foreground = new SolidColorBrush(TextMuted),
-            Margin = new Thickness(0, 3, 0, 0),
-            MaxWidth = 220,
+            Margin = new Thickness(0, 0, 4, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            MaxWidth = 180,
             TextWrapping = TextWrapping.Wrap,
         };
 
@@ -335,7 +338,14 @@ public sealed class RecordingChrome : Window
         _cancelButton = BuildIconButton(Icons.Cancel, "Cancel (discards this take)", isDanger: true, size: 11);
         _cancelButton.Click += (_, _) => CancelRequested?.Invoke();
 
-        var actionRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+        // Setup: the estimate, Start, Cancel and More share one row (the estimate hides once a take exists).
+        _moreOptionsButton = BuildButton("More...", isDanger: false);
+        _moreOptionsButton.Padding = new Thickness(8, 4, 8, 4);
+        ToolTip.SetTip(_moreOptionsButton, "Open Settings at the Recording options");
+        _moreOptionsButton.Click += (_, _) => MoreOptionsRequested?.Invoke();
+
+        var actionRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+        actionRow.Children.Add(_estimateText);
         actionRow.Children.Add(_startStopButton);
         actionRow.Children.Add(_pauseResumeButton);
         actionRow.Children.Add(_restartButton);
@@ -343,23 +353,22 @@ public sealed class RecordingChrome : Window
         actionRow.Children.Add(_copyButton);
         actionRow.Children.Add(_shareButton);
         actionRow.Children.Add(_cancelButton);
+        actionRow.Children.Add(_moreOptionsButton);
 
-        _normalPanel = new StackPanel { Margin = new Thickness(12, 8, 12, 8) };
-        _normalPanel.Children.Add(indicatorRow);
-        _normalPanel.Children.Add(_audioRow);
+        // Timer and audio chips share one row, the Quality caption sits left of its chips, and the
+        // fps slider needs no caption (its value reads "30 fps").
+        var topRow = new StackPanel { Orientation = Orientation.Horizontal };
+        topRow.Children.Add(indicatorRow);
+        topRow.Children.Add(_audioRow);
         _qualityHeader = BuildRowHeader("Quality");
-        _normalPanel.Children.Add(_qualityHeader);
-        _normalPanel.Children.Add(_sizeRow);
-        _fpsHeader = BuildRowHeader("FPS");
-        _normalPanel.Children.Add(_fpsHeader);
+        var qualityRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };
+        qualityRow.Children.Add(_qualityHeader);
+        qualityRow.Children.Add(_sizeRow);
+
+        _normalPanel = new StackPanel { Margin = new Thickness(12, 6, 12, 6) };
+        _normalPanel.Children.Add(topRow);
+        _normalPanel.Children.Add(qualityRow);
         _normalPanel.Children.Add(_fpsRow);
-        _normalPanel.Children.Add(_estimateText);
-        _moreOptionsButton = BuildButton("More options...", isDanger: false);
-        _moreOptionsButton.HorizontalAlignment = HorizontalAlignment.Left;
-        _moreOptionsButton.Margin = new Thickness(0, 6, 0, 0);
-        ToolTip.SetTip(_moreOptionsButton, "Open Settings at the Recording options");
-        _moreOptionsButton.Click += (_, _) => MoreOptionsRequested?.Invoke();
-        _normalPanel.Children.Add(_moreOptionsButton);
         RefreshRecordingOptions();
         PointerEntered += (_, _) => { RefreshRecordingOptions(); UpdateEstimate(); }; // back from Settings
         _normalPanel.Children.Add(actionRow);
@@ -643,7 +652,8 @@ public sealed class RecordingChrome : Window
         Text = text,
         FontSize = 10,
         Foreground = new SolidColorBrush(TextMuted),
-        Margin = new Thickness(0, 6, 0, 2),
+        VerticalAlignment = VerticalAlignment.Center,
+        Margin = new Thickness(0, 0, 8, 0),
     };
 
     private static void SetChipCheckedVisual(ToggleButton chip, bool isChecked)
@@ -1030,7 +1040,6 @@ public sealed class RecordingChrome : Window
         }
         _qualityHeader.IsVisible = configurable;
         _sizeRow.IsVisible = configurable;
-        _fpsHeader.IsVisible = configurable;
         _fpsRow.IsVisible = configurable;
         _estimateText.IsVisible = configurable;
         _moreOptionsButton.IsVisible = configurable;

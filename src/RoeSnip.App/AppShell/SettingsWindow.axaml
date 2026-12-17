@@ -131,14 +131,9 @@
             </Grid>
             <Grid ColumnDefinitions="130,*,36">
               <TextBlock Text="Quality" VerticalAlignment="Center" Foreground="{StaticResource RlTextPrimaryBrush}"/>
-              <StackPanel Grid.Column="1">
-                <Slider x:Name="RecQualitySlider" Minimum="1" Maximum="51" TickFrequency="1" IsSnapToTickEnabled="True"/>
-                <Grid ColumnDefinitions="*,*">
-                  <TextBlock Text="&lt;- higher quality" FontSize="11" Foreground="{StaticResource RlTextMutedBrush}"/>
-                  <TextBlock Grid.Column="1" Text="smaller file -&gt;" FontSize="11" HorizontalAlignment="Right" Foreground="{StaticResource RlTextMutedBrush}"/>
-                </Grid>
-              </StackPanel>
-              <TextBlock x:Name="RecQualityValue" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Top"
+              <Slider x:Name="RecQualitySlider" Grid.Column="1" Minimum="1" Maximum="51" TickFrequency="1" IsSnapToTickEnabled="True"
+                      VerticalAlignment="Center" ToolTip.Tip="Lower number = higher quality, larger file"/>
+              <TextBlock x:Name="RecQualityValue" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center"
                          Foreground="{StaticResource RlTextMutedBrush}"/>
             </Grid>
             <Grid ColumnDefinitions="130,90,*">

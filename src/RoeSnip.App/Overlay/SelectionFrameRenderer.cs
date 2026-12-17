@@ -17,6 +17,10 @@ internal static class SelectionFrameRenderer
     private static readonly IBrush s_cornerUnder = Brush(SelectionFrame.CornerUnderArgb);
     private static readonly IBrush s_corner = Brush(SelectionFrame.CornerArgb);
 
+    // Pens depend only on the layout's line/dash size and the scale; rebuilt when those change.
+    private static (int, int, double, double) s_penKey;
+    private static Pen? s_hPen, s_vPen;
+
     public static void Draw(DrawingContext dc, SelectionFrameLayout f, double scaleX, double scaleY)
     {
         double sx = scaleX > 0 ? scaleX : 1.0;
@@ -30,8 +34,15 @@ internal static class SelectionFrameRenderer
 
         // Dash lengths are in units of the pen thickness (one line width).
         double dash = (double)f.DashPx / f.LinePx;
-        var hPen = new Pen(s_dash, f.LinePx / sy, new DashStyle(new[] { dash, dash }, 0)) { LineCap = PenLineCap.Flat };
-        var vPen = new Pen(s_dash, f.LinePx / sx, new DashStyle(new[] { dash, dash }, 0)) { LineCap = PenLineCap.Flat };
+        var key = (f.LinePx, f.DashPx, sx, sy);
+        if (s_penKey != key)
+        {
+            s_hPen = new Pen(s_dash, f.LinePx / sy, new DashStyle(new[] { dash, dash }, 0)) { LineCap = PenLineCap.Flat };
+            s_vPen = new Pen(s_dash, f.LinePx / sx, new DashStyle(new[] { dash, dash }, 0)) { LineCap = PenLineCap.Flat };
+            s_penKey = key;
+        }
+        var hPen = s_hPen!;
+        var vPen = s_vPen!;
         foreach (var line in f.Lines)
         {
             var r = Dip(line.Strip);

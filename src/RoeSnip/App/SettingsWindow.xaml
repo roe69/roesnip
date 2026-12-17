@@ -144,15 +144,10 @@
                         <Grid Margin="0,0,0,8">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="130"/><ColumnDefinition Width="*"/><ColumnDefinition Width="28"/></Grid.ColumnDefinitions>
                             <TextBlock Text="Quality" VerticalAlignment="Center" Foreground="{StaticResource RlTextPrimaryBrush}"/>
-                            <StackPanel Grid.Column="1">
-                                <Slider x:Name="RecQualitySlider" Minimum="1" Maximum="51" TickFrequency="1" IsSnapToTickEnabled="True"
-                                        ValueChanged="RecQualitySlider_ValueChanged"/>
-                                <Grid>
-                                    <TextBlock Text="&lt;- higher quality" FontSize="11" Foreground="{StaticResource RlTextMutedBrush}"/>
-                                    <TextBlock Text="smaller file -&gt;" FontSize="11" HorizontalAlignment="Right" Foreground="{StaticResource RlTextMutedBrush}"/>
-                                </Grid>
-                            </StackPanel>
-                            <TextBlock x:Name="RecQualityValue" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Top"
+                            <Slider x:Name="RecQualitySlider" Grid.Column="1" Minimum="1" Maximum="51" TickFrequency="1" IsSnapToTickEnabled="True"
+                                    VerticalAlignment="Center" ToolTip="Lower number = higher quality, larger file"
+                                    ValueChanged="RecQualitySlider_ValueChanged"/>
+                            <TextBlock x:Name="RecQualityValue" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center"
                                        Foreground="{StaticResource RlTextMutedBrush}"/>
                         </Grid>
                         <Grid Margin="0,0,0,8">

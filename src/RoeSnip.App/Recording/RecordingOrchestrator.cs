@@ -48,6 +48,10 @@ public sealed class RecordingOrchestrator
             return;
         }
 
+        // Normally answered by the idle warmup; this waits only if that is still running.
+        RecordingCapabilitiesRegistry.ForCurrentPlatform();
+        RecordLatency.Mark("gst");
+
         RecordingSession session;
         try
         {
@@ -61,7 +65,15 @@ public sealed class RecordingOrchestrator
             return;
         }
 
+        RecordLatency.Mark("session");
         s_active = new RecordingOrchestrator(session, settings, notifier);
+        RecordLatency.Mark("show");
+        // The panel is on screen once the next frame is rendered.
+        Dispatcher.UIThread.Post(() =>
+        {
+            RecordLatency.Mark("first frame");
+            RecordLatency.Complete();
+        }, DispatcherPriority.Render);
     }
 
     private readonly RecordingSession _session;
@@ -100,6 +112,7 @@ public sealed class RecordingOrchestrator
             settings.RecordMicrophone && micSupported, settings.RecordSystemAudio && systemAudioSupported,
             micSupported, systemAudioSupported, preset, clampedFps);
 
+        RecordLatency.Mark("chrome");
         _chrome.StartRequested += StartTake;
         _chrome.StopRequested += () => _session.StopCaptureToReview();
         _chrome.PauseRequested += () => _session.Pause();
@@ -161,6 +174,7 @@ public sealed class RecordingOrchestrator
             _chrome.UpdateSelection(rect);
         };
 
+        RecordLatency.Mark("outline");
         _elapsedTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         _elapsedTimer.Tick += (_, _) =>
         {

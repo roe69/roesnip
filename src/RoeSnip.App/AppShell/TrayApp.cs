@@ -1079,6 +1079,7 @@ public sealed class TrayApp : ITrayNotifier
             WarmupOverlayWindowType();
             WarmupCaptureSessions(monitors);
             Overlay.OverlayWindowPool.ScheduleRefill(monitors.Count);
+            RoeSnip.Core.Recording.RecordingCapabilitiesRegistry.WarmInBackground(); // GStreamer init + encoder probes
             stopwatch.Stop();
             FileLog.Write($"RoeSnip: warmup completed in {stopwatch.ElapsedMilliseconds} ms");
 

@@ -36,12 +36,59 @@ public static class RecordingCapabilitiesRegistry
     public static void Register(Func<bool> isSupported, Func<RecordingCapabilities> factory)
         => _candidates.Add((isSupported, factory));
 
+    private static readonly object s_gate = new();
+    private static readonly List<Action> s_warmups = new();
+    private static RecordingCapabilities? s_cached;
+
+    /// <summary>Work a backend wants done off the Record click (encoder probes); run by
+    /// <see cref="WarmInBackground"/> after the capabilities are known.</summary>
+    public static void RegisterWarmup(Action warmup) => s_warmups.Add(warmup);
+
+    /// <summary>Resolves the capabilities (GStreamer init, element lookups) and runs the backend
+    /// warmups on a background thread, so the Record click does not pay for them. A click that
+    /// arrives while this runs waits on the same lock.</summary>
+    public static void WarmInBackground()
+    {
+        var thread = new Thread(() =>
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                var caps = ForCurrentPlatform();
+                long capsMs = watch.ElapsedMilliseconds;
+                foreach (var warmup in s_warmups.ToArray())
+                {
+                    try { warmup(); }
+                    catch (Exception ex) { Diagnostics.FileLog.Write($"RoeSnip: recording warmup failed: {ex.Message}"); }
+                }
+                Diagnostics.FileLog.Write(
+                    $"RoeSnip: recording warmup done in {watch.ElapsedMilliseconds} ms (capabilities {capsMs} ms, mp4 {caps.SupportsMp4})");
+            }
+            catch (Exception ex)
+            {
+                Diagnostics.FileLog.Write($"RoeSnip: recording warmup failed: {ex.Message}");
+            }
+        }) { IsBackground = true, Name = "RoeSnip-RecordingWarmup", Priority = ThreadPriority.BelowNormal };
+        thread.Start();
+    }
+
+    /// <summary>Cached after the first MP4-capable answer (a backend that is down, e.g. the macOS
+    /// helper, is asked again next time).</summary>
     public static RecordingCapabilities ForCurrentPlatform()
     {
-        foreach (var (isSupported, factory) in _candidates)
+        lock (s_gate)
         {
-            if (isSupported()) return factory();
+            if (s_cached is { } cached) return cached;
+            foreach (var (isSupported, factory) in _candidates)
+            {
+                if (isSupported())
+                {
+                    var caps = factory();
+                    if (caps.SupportsMp4) s_cached = caps;
+                    return caps;
+                }
+            }
+            return RecordingCapabilities.None;
         }
-        return RecordingCapabilities.None;
     }
 }

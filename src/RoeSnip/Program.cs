@@ -762,6 +762,7 @@ public static class AppComposition
                             // toggles live in the record menu the user may have JUST flipped in
                             // this very session, and those edits persist through SettingsStore.
                             var recordingSettings = LoadSettings?.Invoke() ?? settings;
+                            RoeSnip.Core.Recording.RecordLatency.Mark("overlay close");
                             await StartRecording(result.Monitor, result.SelectionPx, recordingRequest.Format, recordingSettings, notifier);
                             gateTransferred = true; // RecordingController now owns CaptureGate - see hook doc comment
                         }
