@@ -911,12 +911,22 @@ public partial class OverlayWindow : Window
         if (!_dragFramePending)
         {
             _dragFramePending = true;
-            RequestAnimationFrame(_ =>
-            {
-                _dragFramePending = false;
-                _dragFrames++;
-            });
+            RequestAnimationFrame(CountDragFrame);
         }
+    }
+
+    // Counts render-loop ticks for the whole drag (not only those after a move), so the logged fps
+    // is the loop rate and `moves` is the input rate; a drag fed 96 moves/s on a 180 fps loop
+    // reports both.
+    private void CountDragFrame(TimeSpan _)
+    {
+        _dragFrames++;
+        if (_dragMode != DragMode.None)
+        {
+            RequestAnimationFrame(CountDragFrame);
+            return;
+        }
+        _dragFramePending = false;
     }
 
     private void LogDragStats(DragMode mode)
@@ -1701,6 +1711,13 @@ public partial class OverlayWindow : Window
         RectPhysical? monitorRelativeRect, bool isSpanning, bool isPrimary, RectPhysical? virtualRectForLabel,
         SelectionEdges realEdges = SelectionEdges.All, bool dragInProgress = false)
     {
+        // Every pointer move of a drag lands here on EVERY window (OnSpanningCandidate); a window
+        // whose slice did not change (the other monitors) must not invalidate or rebuild the dim.
+        bool unchanged = _selectionPx == monitorRelativeRect
+            && _isSpanningSelection == isSpanning && _isSpanningPrimary == isPrimary
+            && _spanningVirtualRectPx == virtualRectForLabel
+            && _suppressToolbarForSpanningDrag == dragInProgress
+            && _adorner.RealEdges == (isSpanning ? realEdges : SelectionEdges.All);
         _isSpanningSelection = isSpanning;
         _isSpanningPrimary = isPrimary;
         _spanningVirtualRectPx = virtualRectForLabel;
@@ -1710,6 +1727,10 @@ public partial class OverlayWindow : Window
         _adorner.OverrideSizeLabel = isSpanning && isPrimary && virtualRectForLabel is { } v
             ? string.Create(CultureInfo.InvariantCulture, $"{v.Width} x {v.Height}")
             : null;
+        if (unchanged)
+        {
+            return;
+        }
         if (isSpanning)
         {
             // Belt-and-braces (the toolbar already hides every drawing tool while spanning - see
@@ -1744,19 +1765,31 @@ public partial class OverlayWindow : Window
     {
         double w = ClientSize.Width > 0 ? ClientSize.Width : _frame.Width / Math.Max(_scaleX, 1e-6);
         double h = ClientSize.Height > 0 ? ClientSize.Height : _frame.Height / Math.Max(_scaleY, 1e-6);
-        var outer = new RectangleGeometry(new Rect(0, 0, w, h));
-
+        var outer = new Rect(0, 0, w, h);
+        var hole = default(Rect); // empty: adds nothing to the even-odd fill
         if (_selectionPx is { } sel)
         {
             var n = sel.Normalized();
-            var holeDip = new Rect(n.Left / _scaleX, n.Top / _scaleY, n.Width / _scaleX, n.Height / _scaleY);
-            _dimPath.Data = new CombinedGeometry(GeometryCombineMode.Exclude, outer, new RectangleGeometry(holeDip));
+            hole = new Rect(n.Left / _scaleX, n.Top / _scaleY, n.Width / _scaleX, n.Height / _scaleY);
         }
-        else
+
+        if (_dimPath.Data is not null && outer == _dimOuterDip && hole == _dimHoleDip)
         {
-            _dimPath.Data = outer;
+            return;
         }
+        _dimOuterDip = outer;
+        _dimHoleDip = hole;
+        // Even-odd of two rects = the dim with a hole, without the per-move boolean path op a
+        // CombinedGeometry Exclude costs.
+        _dimPath.Data = new GeometryGroup
+        {
+            FillRule = FillRule.EvenOdd,
+            Children = new GeometryCollection { new RectangleGeometry(outer), new RectangleGeometry(hole) },
+        };
     }
+
+    private Rect _dimOuterDip;
+    private Rect _dimHoleDip;
 
     private void UpdateToolbarPlacement()
     {

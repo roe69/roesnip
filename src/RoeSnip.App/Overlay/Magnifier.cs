@@ -6,6 +6,7 @@ using Avalonia.Platform;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
+using Avalonia.Media.Immutable;
 using RoeSnip.Core.Capture;
 using RoeSnip.Core.Imaging;
 using RoeSnip.Core.Settings;
@@ -114,6 +115,13 @@ public sealed class Magnifier : Control
     /// docs/architecture.md "Overlay" for the full gating rationale.</summary>
     public bool ShowSelectionPreview { get; set; }
 
+    // Render runs per pointer move: shared brushes/pens/typeface instead of new ones each time.
+    private static Typeface? s_monoFace;
+    private static readonly IBrush s_amber = new ImmutableSolidColorBrush(Color.FromRgb(0xFF, 0xD5, 0x4F));
+    private static readonly IBrush s_widgetBrush = new ImmutableSolidColorBrush(Color.FromArgb(0xEC, 0x14, 0x14, 0x16));
+    private static readonly IPen s_widgetPen = new Pen(Brushes.DimGray, 1.0);
+    private static readonly IPen s_crossPen = new Pen(Brushes.White, 1.0);
+
     private bool HasSample => _sampleX >= 0 && _sampleY >= 0 && _preview is not null && _frame is not null;
 
     public Magnifier()
@@ -173,10 +181,10 @@ public sealed class Magnifier : Control
         // line turns amber when the pixel is brighter than a typical SDR white. Suppressed
         // entirely (ShowColorReadout=false) by the Pixelate tool, which wants the same placement
         // loupe with no color being "picked".
-        var monoFace = new Typeface(OverlayFonts.Mono, FontStyle.Normal, FontWeight.SemiBold);
+        var monoFace = s_monoFace ??= new Typeface(OverlayFonts.Mono, FontStyle.Normal, FontWeight.SemiBold);
         const double LineFontSize = 12.0;
         bool isHighlight = nits > 250.0;
-        var amber = new SolidColorBrush(Color.FromRgb(0xFF, 0xD5, 0x4F));
+        var amber = s_amber;
         var lines = new List<FormattedText>();
         if (ShowColorReadout)
         {
@@ -214,10 +222,7 @@ public sealed class Magnifier : Control
         y = Math.Max(0, y);
 
         var widgetRect = new Rect(x, y, widgetWidth, widgetHeight);
-        dc.DrawRectangle(
-            new SolidColorBrush(Color.FromArgb(0xEC, 0x14, 0x14, 0x16)),
-            new Pen(Brushes.DimGray, 1.0),
-            widgetRect, 6.0, 6.0);
+        dc.DrawRectangle(s_widgetBrush, s_widgetPen, widgetRect, 6.0, 6.0);
 
         // Pixelated loupe: the sampled block as one small bitmap scaled up nearest-neighbour. One
         // draw per pointer move; a rectangle + brush per pixel (961 at radius 15) made drags lag.
@@ -248,8 +253,7 @@ public sealed class Magnifier : Control
         // Crosshair over the center (sampled) pixel.
         double centerX = loupeLeft + loupeSize / 2;
         double centerY = loupeTop + loupeSize / 2;
-        var crossPen = new Pen(Brushes.White, 1.0);
-        dc.DrawRectangle(null, crossPen, new Rect(centerX - swatchDip / 2, centerY - swatchDip / 2, swatchDip, swatchDip));
+        dc.DrawRectangle(null, s_crossPen, new Rect(centerX - swatchDip / 2, centerY - swatchDip / 2, swatchDip, swatchDip));
 
         double textX = x + PadDip + 2;
         double textY = loupeTop + loupeSize + 5.0;
