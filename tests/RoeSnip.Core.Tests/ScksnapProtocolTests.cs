@@ -100,6 +100,27 @@ public class ScksnapProtocolTests
     }
 
     [Fact]
+    public void StartRecordPayload_TrailerFollowsThePath_AndIsOptional()
+    {
+        var plain = ScksnapProtocol.EncodeStartRecord(5, 0, 0, 640, 480, 30,
+            ScksnapProtocol.RecordCursor, 4_000_000, 128_000, "/tmp/a.mp4");
+        Assert.Equal(35 + 10, plain.Length);
+
+        var bytes = ScksnapProtocol.EncodeStartRecord(5, 0, 0, 640, 480, 30,
+            0, 4_000_000, 160_000, "/tmp/a.mp4", keyframeFrames: 60, outputWidth: 320, outputHeight: 240);
+        var span = bytes.AsSpan();
+        Assert.Equal(35 + 10 + 12, bytes.Length);
+        Assert.Equal(0, span[24]); // pointer off
+        Assert.Equal(160_000u, BinaryPrimitives.ReadUInt32LittleEndian(span[29..]));
+        Assert.Equal("/tmp/a.mp4", Encoding.UTF8.GetString(span[35..45]));
+        Assert.Equal(60u, BinaryPrimitives.ReadUInt32LittleEndian(span[45..]));
+        Assert.Equal(320u, BinaryPrimitives.ReadUInt32LittleEndian(span[49..]));
+        Assert.Equal(240u, BinaryPrimitives.ReadUInt32LittleEndian(span[53..]));
+        // The first 45 bytes are the plain request's layout, so an older helper reads it unchanged.
+        Assert.Equal(plain.AsSpan()[..4].ToArray(), span[..4].ToArray());
+    }
+
+    [Fact]
     public void ReadMessage_ParsesFramesStraightFromTheStream()
     {
         var payload = FramesPayload(Frame(1, 3, 2, ScksnapProtocol.SourceStream, 42, 9, 7, 30), Frame(2, 1, 1));

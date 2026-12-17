@@ -362,20 +362,30 @@ public sealed class MacNativeMp4Encoder : IVideoEncoder
     }
 
     public static IVideoEncoder Create(string tempFilePath, int width, int height, int fps, bool withAudio, GifSizePreset preset)
+        => Create(tempFilePath, width, height, fps, withAudio, preset, RecordingOptions.Default);
+
+    public static IVideoEncoder Create(string tempFilePath, int width, int height, int fps, bool withAudio,
+        GifSizePreset preset, RecordingOptions options)
     {
+        options = (options ?? RecordingOptions.Default).Clamped();
         var take = MacRecordingTake.Claim()
             ?? throw new InvalidOperationException("macOS MP4 recording has no scksnap recording source for this take.");
         var server = ScksnapServer.Shared;
         var (left, top) = take.Source.Origin;
         fps = Math.Max(1, fps);
-        long bitrate = Mp4BitrateEstimator.ComputeBitrate(width, height, fps, preset);
-        byte flags = ScksnapProtocol.RecordCursor;
+        // AVAssetWriter's H.264 has no constant-quality key (profile High is already set in the
+        // helper): ConstantQuality becomes a bitrate derived from Quality (+6 halves it).
+        long bitrate = Mp4QualityBitrate.Effective(options, Mp4BitrateEstimator.ComputeBitrate(width, height, fps, preset));
+        byte flags = options.ShowCursor ? ScksnapProtocol.RecordCursor : (byte)0;
         if (withAudio && take.Microphone) flags |= ScksnapProtocol.RecordMicrophone;
         if (withAudio && take.SystemAudio) flags |= ScksnapProtocol.RecordSystemAudio;
+        // Scaled output size only when scaling; 0 keeps the region size in the helper.
+        var (outW, outH) = options.ScalePercent < 100 ? options.ScaledSize(width, height) : (0, 0);
 
         var reply = server.Send(ScksnapProtocol.OpStartRecord,
             ScksnapProtocol.EncodeStartRecord(take.Source.DisplayId, left, top, width, height, fps, flags,
-                (uint)Math.Min(bitrate, uint.MaxValue), (uint)(Mp4BitrateEstimator.AudioAacBytesPerSecond * 8), tempFilePath),
+                (uint)Math.Min(bitrate, uint.MaxValue), (uint)(options.AudioBitrateKbps * 1000), tempFilePath,
+                (uint)options.GopFrames(fps), outW, outH),
             StartTimeout);
         ScksnapServer.ThrowIfTccDenied(reply);
         if (reply.Status != ScksnapProtocol.StatusOk || reply.Payload.Length < 1)
@@ -479,7 +489,7 @@ file static class ModuleInit
 
         Mp4VideoEncoderRegistry.Register(
             () => OperatingSystem.IsMacOS(),
-            (path, width, height, fps, withAudio, preset) => MacNativeMp4Encoder.Create(path, width, height, fps, withAudio, preset));
+            (path, width, height, fps, withAudio, preset, options) => MacNativeMp4Encoder.Create(path, width, height, fps, withAudio, preset, options));
 
         AudioCaptureDeviceRegistry.Register(
             () => OperatingSystem.IsMacOS(),
