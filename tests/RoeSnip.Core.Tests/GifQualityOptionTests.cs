@@ -114,6 +114,36 @@ public class GifQualityOptionTests
         }
     }
 
+    /// <summary>PSNR after a 5x5 box blur of both images: dither noise averages out as it does for the
+    /// eye, so this measures banding and tone error (plain PSNR rewards banding over dither).</summary>
+    private static double BlurredPsnr(byte[] a, byte[] b, int w, int h) => Psnr(Blur(a, w, h), Blur(b, w, h));
+
+    private static byte[] Blur(byte[] src, int w, int h)
+    {
+        var dst = new byte[src.Length];
+        for (int y = 0; y < h; y++)
+        {
+            for (int x = 0; x < w; x++)
+            {
+                for (int c = 0; c < 4; c++)
+                {
+                    int sum = 0, n = 0;
+                    for (int dy = -2; dy <= 2; dy++)
+                    {
+                        for (int dx = -2; dx <= 2; dx++)
+                        {
+                            int sx = Math.Clamp(x + dx, 0, w - 1), sy = Math.Clamp(y + dy, 0, h - 1);
+                            sum += src[(sy * w + sx) * 4 + c];
+                            n++;
+                        }
+                    }
+                    dst[(y * w + x) * 4 + c] = (byte)((sum + n / 2) / n);
+                }
+            }
+        }
+        return dst;
+    }
+
     private static double Psnr(byte[] a, byte[] b)
     {
         double sum = 0;
@@ -306,7 +336,7 @@ public class GifQualityOptionTests
     }
 
     [Fact]
-    public void ErrorDiffusion_BeatsOrderedDither_OnGradientPsnr()
+    public void ErrorDiffusion_BeatsOrderedDither_OnBlurredGradientPsnr()
     {
         var seq = new List<byte[]>();
         for (int f = 0; f < 4; f++) { seq.Add(GradientFrame(128, 96, f)); }
@@ -316,7 +346,7 @@ public class GifQualityOptionTests
         {
             var options = new GifEncoderOptions(ChannelTolerance: 0, PaletteReuseErrorThreshold: 0, MaxPaletteColors: 32, DitherMode: mode, DitherStrength: strength);
             var (file, canvases) = Encode(128, 96, seq, options);
-            double p = Psnr(canvases[^1], seq[^1]);
+            double p = BlurredPsnr(canvases[^1], seq[^1], 128, 96);
             if (mode == GifDitherMode.Ordered) { ordered = p; orderedBytes = file.Length; }
             else if (mode == GifDitherMode.SierraLite) { sierra = p; sierraBytes = file.Length; }
             else { floyd = p; }

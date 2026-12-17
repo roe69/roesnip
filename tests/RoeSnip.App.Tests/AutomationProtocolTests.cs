@@ -590,7 +590,7 @@ public class AutomationProtocolTests
             new[]
             {
                 "state", "trigger", "select", "record", "preset", "fps", "chrome", "escape", "screenshot",
-                "confirm", "settings", "lastcapture", "tray", "zoom", "toast", "key", "palette",
+                "confirm", "settings", "lastcapture", "tray", "zoom", "toast", "key", "palette", "recopts",
             },
             AutomationProtocol.KnownCommands);
     }
