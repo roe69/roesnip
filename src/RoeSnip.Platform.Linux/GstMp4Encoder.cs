@@ -21,9 +21,9 @@ public sealed unsafe class GstMp4Encoder : IVideoEncoder
     private const long AudioBitrateBps = Mp4BitrateEstimator.AudioAacBytesPerSecond * 8L;
 
     private static readonly object s_probeGate = new();
-    private static GstEncoderCandidate? s_video;
+    private static readonly Dictionary<string, bool> s_videoWorks = new();
     private static GstEncoderCandidate? s_audio;
-    private static bool s_videoProbed, s_audioProbed;
+    private static bool s_audioProbed;
 
     private readonly IntPtr _pipeline;
     private readonly IntPtr _videoSrc;
@@ -63,9 +63,14 @@ public sealed unsafe class GstMp4Encoder : IVideoEncoder
         && GstEncoderCatalog.Available(GstEncoderCatalog.Audio, Gst.HasElement).Count > 0;
 
     public static GstMp4Encoder Create(string tempFilePath, int width, int height, int fps, bool withAudio, GifSizePreset preset)
+        => Create(tempFilePath, width, height, fps, withAudio, preset, RecordingOptions.Default);
+
+    public static GstMp4Encoder Create(string tempFilePath, int width, int height, int fps, bool withAudio,
+        GifSizePreset preset, RecordingOptions options)
     {
         if (!Gst.Available) throw new PlatformNotSupportedException("GStreamer unavailable: " + Gst.UnavailableReason);
-        var video = ProbeVideo() ?? throw new PlatformNotSupportedException("no working H.264 encoder in GStreamer");
+        options = (options ?? RecordingOptions.Default).Clamped();
+        var video = ProbeVideo(options.Encoder) ?? throw new PlatformNotSupportedException("no working H.264 encoder in GStreamer");
         var audio = withAudio ? ProbeAudio() : null;
         if (withAudio && audio is null)
         {
@@ -78,26 +83,71 @@ public sealed unsafe class GstMp4Encoder : IVideoEncoder
         int frameBytes = width * height * 4;
         string location = tempFilePath.Replace("\"", "");
 
-        string description =
-            $"mp4mux name=mux faststart=true ! filesink location=\"{location}\" " +
-            $"appsrc name=vsrc format=time is-live=false block=true max-bytes={frameBytes * 3} " +
-            $"caps=\"video/x-raw,format=BGRA,width={w},height={h},framerate={fps}/1\" ! " +
-            $"videoconvert ! {video.Describe(bitrate)} ! h264parse ! " +
-            "queue max-size-buffers=0 max-size-bytes=0 max-size-time=0 ! mux. ";
-        if (audio is not null)
+        long audioBps = options.AudioBitrateKbps * 1000L;
+        var info = Gst.Inspect(video.Element);
+
+        // o null = the element's plain bitrate properties only (the retry after a rejected option).
+        string Build(RecordingOptions? o)
         {
-            description +=
-                "appsrc name=asrc format=time is-live=false block=false max-bytes=0 " +
-                $"caps=\"audio/x-raw,format=S16LE,layout=interleaved,rate={AudioSampleRate},channels=2\" ! " +
-                $"audioconvert ! {audio.Describe(AudioBitrateBps)} ! " +
-                "queue max-size-buffers=0 max-size-bytes=0 max-size-time=0 ! mux. ";
+            string description =
+                $"mp4mux name=mux faststart=true ! filesink location=\"{location}\" " +
+                $"appsrc name=vsrc format=time is-live=false block=true max-bytes={frameBytes * 3} " +
+                $"caps=\"video/x-raw,format=BGRA,width={w},height={h},framerate={fps}/1," +
+                $"colorimetry={GstEncoderCatalog.InputColorimetry}\" ! " +
+                $"videoconvert n-threads={ConvertThreads} ! {GstEncoderCatalog.OutputColorimetryCaps} ! " +
+                $"{(o is null ? video.Describe(bitrate) : video.Describe(o, bitrate, fps, info))} ! " +
+                (video.ProfileCaps.Length > 0 ? video.ProfileCaps + " ! " : "") +
+                "h264parse ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=0 ! mux. ";
+            if (audio is not null)
+            {
+                description +=
+                    "appsrc name=asrc format=time is-live=false block=false max-bytes=0 " +
+                    $"caps=\"audio/x-raw,format=S16LE,layout=interleaved,rate={AudioSampleRate},channels=2\" ! " +
+                    $"audioconvert ! {audio.Describe(audioBps)} ! " +
+                    "queue max-size-buffers=0 max-size-bytes=0 max-size-time=0 ! mux. ";
+            }
+            return description;
         }
 
-        IntPtr pipeline = Gst.ParseLaunch(description);
-        IntPtr vsrc = Gst.gst_bin_get_by_name(pipeline, "vsrc");
-        IntPtr asrc = audio is null ? IntPtr.Zero : Gst.gst_bin_get_by_name(pipeline, "asrc");
-        IntPtr bus = Gst.gst_element_get_bus(pipeline);
-        if (vsrc == IntPtr.Zero || bus == IntPtr.Zero || (audio is not null && asrc == IntPtr.Zero)
+        string used = Build(options);
+        FileLog.Write($"RoeSnip: MP4 pipeline: {used}");
+        string? failure = TryStart(used, audio is not null, out IntPtr pipeline, out IntPtr vsrc, out IntPtr asrc, out IntPtr bus);
+        if (failure is not null)
+        {
+            // An option an element rejected must not cost the take: retry with the plain bitrate.
+            FileLog.Write($"RoeSnip: MP4 pipeline rejected the options ({failure}); retrying with plain bitrate");
+            used = Build(null);
+            FileLog.Write($"RoeSnip: MP4 pipeline: {used}");
+            failure = TryStart(used, audio is not null, out pipeline, out vsrc, out asrc, out bus);
+        }
+        if (failure is not null) throw new InvalidOperationException("MP4 pipeline: " + failure);
+
+        FileLog.Write($"RoeSnip: MP4 encoder {video.Element} {w}x{h} {fps}fps {bitrate / 1000} kbps tier" +
+            $" ({options.RateControl}, gop {options.GopFrames(fps)})" +
+            (audio is not null ? $", audio {audio.Element} {options.AudioBitrateKbps} kbps" : ", no audio") +
+            $", GStreamer {(GstStack.IsBundled ? "bundled" : "system")} stack");
+        return new GstMp4Encoder(pipeline, vsrc, asrc, bus, width, height, w, h, fps);
+    }
+
+    private static int ConvertThreads => Math.Clamp(Environment.ProcessorCount, 1, 8);
+
+    /// <summary>Builds and starts the pipeline. Null on success, else why it failed (all released).</summary>
+    private static string? TryStart(string description, bool withAudio,
+        out IntPtr pipeline, out IntPtr vsrc, out IntPtr asrc, out IntPtr bus)
+    {
+        pipeline = vsrc = asrc = bus = IntPtr.Zero;
+        try
+        {
+            pipeline = Gst.ParseLaunch(description);
+        }
+        catch (Exception ex)
+        {
+            return ex.Message;
+        }
+        vsrc = Gst.gst_bin_get_by_name(pipeline, "vsrc");
+        asrc = withAudio ? Gst.gst_bin_get_by_name(pipeline, "asrc") : IntPtr.Zero;
+        bus = Gst.gst_element_get_bus(pipeline);
+        if (vsrc == IntPtr.Zero || bus == IntPtr.Zero || (withAudio && asrc == IntPtr.Zero)
             || Gst.gst_element_set_state(pipeline, Gst.StatePlaying) == Gst.StateChangeFailure)
         {
             string why = bus != IntPtr.Zero ? Gst.PopFailure(bus) ?? "could not start" : "could not start";
@@ -105,13 +155,10 @@ public sealed unsafe class GstMp4Encoder : IVideoEncoder
             if (asrc != IntPtr.Zero) Gst.gst_object_unref(asrc);
             if (bus != IntPtr.Zero) Gst.gst_object_unref(bus);
             Gst.Shutdown(pipeline);
-            throw new InvalidOperationException("MP4 pipeline: " + why);
+            pipeline = vsrc = asrc = bus = IntPtr.Zero;
+            return why;
         }
-
-        FileLog.Write($"RoeSnip: MP4 encoder {video.Element} {w}x{h} {fps}fps {bitrate / 1000} kbps" +
-            (audio is not null ? $", audio {audio.Element}" : ", no audio") +
-            $", GStreamer {(GstStack.IsBundled ? "bundled" : "system")} stack");
-        return new GstMp4Encoder(pipeline, vsrc, asrc, bus, width, height, w, h, fps);
+        return null;
     }
 
     public bool WriteFrame(SdrImage frame, long timestamp100ns)
@@ -132,10 +179,6 @@ public sealed unsafe class GstMp4Encoder : IVideoEncoder
                     Buffer.MemoryCopy(src + (long)y * srcStride, dst + (long)y * rowBytes, rowBytes, copy);
                 }
             }
-            // The source only emits on screen change, so the last frame must be shown again at the
-            // stop moment (FinishAsync) or a static tail shrinks to one frame interval.
-            _lastFrame ??= new byte[size];
-            Marshal.Copy(map.Data, _lastFrame, 0, size);
         }
         finally
         {
@@ -143,26 +186,26 @@ public sealed unsafe class GstMp4Encoder : IVideoEncoder
         }
         _lastPtsNs = timestamp100ns * 100;
         Gst.SetBufferTiming(buffer, _lastPtsNs, _frameDurationNs);
+        // The source only emits on screen change, so the last frame must be shown again at the
+        // stop moment (FinishAsync) or a static tail shrinks to one frame interval: keep a
+        // reference to the pushed buffer (read-only from now on), no second copy of the pixels.
+        Gst.gst_mini_object_ref(buffer);
+        if (_lastBuffer != IntPtr.Zero) Gst.gst_mini_object_unref(_lastBuffer);
+        _lastBuffer = buffer;
         Push(_videoSrc, buffer, "video");
         return true;
     }
 
-    private byte[]? _lastFrame;
+    private IntPtr _lastBuffer;
     private long _lastPtsNs = -1;
 
     private void PushStaticTail(long endNs)
     {
         long tailPts = endNs - _frameDurationNs;
-        if (_lastFrame is null || tailPts <= _lastPtsNs) return;
-        IntPtr buffer = NewBuffer(_lastFrame.Length, out Gst.MapInfo map);
-        try
-        {
-            Marshal.Copy(_lastFrame, 0, map.Data, _lastFrame.Length);
-        }
-        finally
-        {
-            Gst.gst_buffer_unmap(buffer, &map);
-        }
+        if (_lastBuffer == IntPtr.Zero || tailPts <= _lastPtsNs) return;
+        // gst_buffer_copy shares the pixel memory; only the timestamps differ.
+        IntPtr buffer = Gst.gst_buffer_copy(_lastBuffer);
+        if (buffer == IntPtr.Zero) return;
         Gst.SetBufferTiming(buffer, tailPts, _frameDurationNs);
         Push(_videoSrc, buffer, "video");
     }
@@ -238,6 +281,8 @@ public sealed unsafe class GstMp4Encoder : IVideoEncoder
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        if (_lastBuffer != IntPtr.Zero) Gst.gst_mini_object_unref(_lastBuffer);
+        _lastBuffer = IntPtr.Zero;
         Gst.gst_object_unref(_videoSrc);
         if (_audioSrc != IntPtr.Zero) Gst.gst_object_unref(_audioSrc);
         Gst.gst_object_unref(_bus);
@@ -246,21 +291,40 @@ public sealed unsafe class GstMp4Encoder : IVideoEncoder
 
     /// <summary>First H.264 encoder (probe order) that actually encodes a few test frames; a
     /// factory can exist while its hardware path fails (no CUDA, no VA driver).</summary>
-    private static GstEncoderCandidate? ProbeVideo()
+    private static GstEncoderCandidate? ProbeVideo(Mp4EncoderChoice choice)
+    {
+        var available = GstEncoderCatalog.Available(GstEncoderCatalog.H264, Gst.HasElement);
+        var first = ProbeFirst(GstEncoderCatalog.ForChoice(available, choice));
+        if (first is null && choice != Mp4EncoderChoice.Auto)
+        {
+            var other = choice == Mp4EncoderChoice.Hardware ? Mp4EncoderChoice.Software : Mp4EncoderChoice.Hardware;
+            FileLog.Write($"RoeSnip: no working {choice} H.264 encoder; trying {other}");
+            first = ProbeFirst(GstEncoderCatalog.ForChoice(available, other));
+        }
+        return first;
+    }
+
+    /// <summary>First candidate that actually encodes a few test frames; each element is probed
+    /// once per process.</summary>
+    private static GstEncoderCandidate? ProbeFirst(IReadOnlyList<GstEncoderCandidate> candidates)
     {
         lock (s_probeGate)
         {
-            if (s_videoProbed) return s_video;
-            s_videoProbed = true;
-            foreach (var c in GstEncoderCatalog.Available(GstEncoderCatalog.H264, Gst.HasElement))
+            foreach (var c in candidates)
             {
-                string? why = RunProbe(
-                    "videotestsrc num-buffers=5 ! video/x-raw,width=320,height=240,framerate=30/1 ! videoconvert ! " +
-                    $"{c.Describe(1_000_000)} ! h264parse ! fakesink");
-                FileLog.Write($"RoeSnip: H.264 encoder probe {c.Element}: {why ?? "ok"}");
-                if (why is null) { s_video = c; break; }
+                if (!s_videoWorks.TryGetValue(c.Element, out bool works))
+                {
+                    // Same chain as a take: colorimetry caps and the High profile filter.
+                    string? why = RunProbe(
+                        "videotestsrc num-buffers=5 ! video/x-raw,width=320,height=240,framerate=30/1 ! videoconvert ! " +
+                        $"{GstEncoderCatalog.OutputColorimetryCaps} ! {c.Describe(1_000_000)} ! " +
+                        (c.ProfileCaps.Length > 0 ? c.ProfileCaps + " ! " : "") + "h264parse ! fakesink");
+                    FileLog.Write($"RoeSnip: H.264 encoder probe {c.Element}: {why ?? "ok"}");
+                    s_videoWorks[c.Element] = works = why is null;
+                }
+                if (works) return c;
             }
-            return s_video;
+            return null;
         }
     }
 
@@ -322,7 +386,7 @@ file static class ModuleInit
 
         Mp4VideoEncoderRegistry.Register(
             () => OperatingSystem.IsLinux(),
-            (path, width, height, fps, withAudio, preset) => GstMp4Encoder.Create(path, width, height, fps, withAudio, preset));
+            (path, width, height, fps, withAudio, preset, options) => GstMp4Encoder.Create(path, width, height, fps, withAudio, preset, options));
 
         AudioCaptureDeviceRegistry.Register(
             () => OperatingSystem.IsLinux(),

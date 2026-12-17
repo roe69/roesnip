@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using RoeSnip.Core.Diagnostics;
+using RoeSnip.Core.Recording;
 
 namespace RoeSnip.Platform.Linux;
 
@@ -12,6 +13,11 @@ internal static unsafe class Gst
     private const string LibGst = "libgstreamer-1.0.so.0";
     private const string LibGstApp = "libgstapp-1.0.so.0";
     private const string LibGlib = "libglib-2.0.so.0";
+    private const string LibGObject = "libgobject-2.0.so.0";
+
+    // GParamSpec (64-bit): GTypeInstance (8), name (8), flags (4 + 4 pad), value_type at 24.
+    private const int ParamSpecValueTypeOffset = 24;
+    private const nuint GTypeEnum = 12 << 2;
 
     public const int StateNull = 1;
     public const int StateReady = 2;
@@ -65,6 +71,17 @@ internal static unsafe class Gst
     [DllImport(LibGstApp)] public static extern int gst_app_sink_is_eos(IntPtr appsink);
     [DllImport(LibGstApp)] public static extern int gst_app_src_push_buffer(IntPtr appsrc, IntPtr buffer);
     [DllImport(LibGstApp)] public static extern int gst_app_src_end_of_stream(IntPtr appsrc);
+
+    [DllImport(LibGst)] private static extern IntPtr gst_element_factory_make([MarshalAs(UnmanagedType.LPUTF8Str)] string factory, IntPtr name);
+    [DllImport(LibGst)] private static extern IntPtr gst_object_ref_sink(IntPtr obj);
+    [DllImport(LibGst)] public static extern IntPtr gst_mini_object_ref(IntPtr obj);
+    [DllImport(LibGst)] public static extern IntPtr gst_buffer_copy(IntPtr buffer);
+
+    [DllImport(LibGObject)] private static extern IntPtr g_object_class_find_property(IntPtr objectClass, [MarshalAs(UnmanagedType.LPUTF8Str)] string name);
+    [DllImport(LibGObject)] private static extern int g_type_is_a(nuint type, nuint isAType);
+    [DllImport(LibGObject)] private static extern IntPtr g_type_class_ref(nuint type);
+    [DllImport(LibGObject)] private static extern void g_type_class_unref(IntPtr typeClass);
+    [DllImport(LibGObject)] private static extern IntPtr g_enum_get_value_by_nick(IntPtr enumClass, [MarshalAs(UnmanagedType.LPUTF8Str)] string nick);
 
     [DllImport(LibGlib)] private static extern void g_error_free(IntPtr error);
     [DllImport(LibGlib)] private static extern void g_free(IntPtr mem);
@@ -133,6 +150,52 @@ internal static unsafe class Gst
         if (f == IntPtr.Zero) return false;
         gst_object_unref(f);
         return true;
+    }
+
+    /// <summary>Property and enum-nick lookup on an element factory's class, via GObject
+    /// introspection. Null when the element cannot be instantiated.</summary>
+    public static IGstElementInfo? Inspect(string factoryName)
+    {
+        if (!Available) return null;
+        IntPtr element = gst_element_factory_make(factoryName, IntPtr.Zero);
+        if (element == IntPtr.Zero) return null;
+        try
+        {
+            gst_object_ref_sink(element);
+            IntPtr klass = Marshal.ReadIntPtr(element); // GTypeInstance.g_class
+            return new ElementInfo(klass);
+        }
+        finally
+        {
+            gst_object_unref(element);
+        }
+    }
+
+    // The class struct outlives the instance: the plugin stays loaded for the process.
+    private sealed class ElementInfo : IGstElementInfo
+    {
+        private readonly IntPtr _klass;
+        public ElementInfo(IntPtr klass) => _klass = klass;
+
+        public bool HasProperty(string name) => g_object_class_find_property(_klass, name) != IntPtr.Zero;
+
+        public bool HasEnumNick(string property, string nick)
+        {
+            IntPtr spec = g_object_class_find_property(_klass, property);
+            if (spec == IntPtr.Zero) return false;
+            nuint type = (nuint)Marshal.ReadInt64(spec, ParamSpecValueTypeOffset);
+            if (g_type_is_a(type, GTypeEnum) == 0) return false;
+            IntPtr enumClass = g_type_class_ref(type);
+            if (enumClass == IntPtr.Zero) return false;
+            try
+            {
+                return g_enum_get_value_by_nick(enumClass, nick) != IntPtr.Zero;
+            }
+            finally
+            {
+                g_type_class_unref(enumClass);
+            }
+        }
     }
 
     /// <summary>gst_parse_launch that throws with GStreamer's own message. A non-null result with a
