@@ -147,7 +147,7 @@ public class AutomationProtocolTests
     [Theory]
     [InlineData(0)]
     [InlineData(4)]
-    [InlineData(61)]
+    [InlineData(121)]
     [InlineData(999)]
     public void ValidateArgs_Fps_RejectsValueOutsideTheUnionRange(int fps)
     {

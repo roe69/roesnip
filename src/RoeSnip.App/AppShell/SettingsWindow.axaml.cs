@@ -158,6 +158,7 @@ public partial class SettingsWindow : Avalonia.Controls.Window
         ColorPickerCheckBox.IsChecked = _original.ColorPickerEnabled;
         KneeOverrideBox.Text = _original.ToneMapKneeOverride?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
         PeakOverrideBox.Text = _original.ToneMapPeakOverride?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
+        LoadRecordingSection(SettingsStore.Load()); // fresh: the recording panel / automation may have changed them
 
         // Item 15: the elevated-startup section is Windows-only (Scheduled Tasks / UIPI have no
         // portable equivalent) - HIDE it entirely on Linux/macOS rather than showing a
@@ -857,6 +858,99 @@ public partial class SettingsWindow : Avalonia.Controls.Window
 
     /// <summary>Scrolls to the Wayland "Instant capture" row and focuses its button (first run,
     /// or the portal-screenshot toast).</summary>
+    // ---------- Recording section (RoeSnip.Core.Recording.RecordingOptions); twin of the WPF window's ----------
+
+    /// <summary>Scrolls the Recording section into view (the recording panel's "More options").</summary>
+    public void ShowRecordingSection() =>
+        Avalonia.Threading.Dispatcher.UIThread.Post(() => RecordingHeader.BringIntoView(),
+            Avalonia.Threading.DispatcherPriority.Loaded);
+
+    private static void SelectTag(ComboBox combo, string tag, string label)
+    {
+        foreach (ComboBoxItem item in combo.Items.OfType<ComboBoxItem>())
+        {
+            if ((string?)item.Tag == tag)
+            {
+                combo.SelectedItem = item;
+                return;
+            }
+        }
+        // A hand-edited value outside the list stays selectable (and is saved back unchanged).
+        var extra = new ComboBoxItem { Tag = tag, Content = label };
+        combo.Items.Add(extra);
+        combo.SelectedItem = extra;
+    }
+
+    private static string Tag(ComboBox combo, string fallback) =>
+        (combo.SelectedItem as ComboBoxItem)?.Tag as string ?? fallback;
+
+    private static int TagInt(ComboBox combo, int fallback) =>
+        int.TryParse(Tag(combo, ""), NumberStyles.Integer, CultureInfo.InvariantCulture, out int v) ? v : fallback;
+
+    private void LoadRecordingSection(RoeSnipSettings s)
+    {
+        var o = RoeSnip.Core.Recording.RecordingOptions.FromSettings(s);
+        SelectTag(RecRateControlCombo, o.RateControl.ToString(), o.RateControl.ToString());
+        RecQualitySlider.Value = o.Quality;
+        RecBitrateBox.Text = (o.BitrateKbps / 1000.0).ToString("0.##", CultureInfo.InvariantCulture);
+        SelectTag(RecEncoderCombo, o.Encoder.ToString(), o.Encoder.ToString());
+        RecKeyframeBox.Text = o.KeyframeSeconds.ToString("0.##", CultureInfo.InvariantCulture);
+        SelectTag(RecAudioCombo, o.AudioBitrateKbps.ToString(CultureInfo.InvariantCulture), $"{o.AudioBitrateKbps} kbps");
+        SelectTag(RecScaleCombo, o.ScalePercent.ToString(CultureInfo.InvariantCulture), $"{o.ScalePercent}%");
+        RecShowCursorCheck.IsChecked = o.ShowCursor;
+        SelectTag(RecCountdownCombo, o.CountdownSeconds.ToString(CultureInfo.InvariantCulture), $"{o.CountdownSeconds} s");
+        SelectTag(RecMaxDurationCombo, o.MaxDurationSeconds.ToString(CultureInfo.InvariantCulture), $"{o.MaxDurationSeconds} s");
+        SelectTag(RecGifColorsCombo, o.GifColors.ToString(CultureInfo.InvariantCulture), o.GifColors.ToString(CultureInfo.InvariantCulture));
+        SelectTag(RecGifDitherCombo, o.GifDither?.ToString() ?? "Auto", o.GifDither?.ToString() ?? "Auto");
+        RecGifStrengthSlider.Value = o.GifDitherStrength;
+        SelectTag(RecGifLoopCombo, o.GifLoopCount.ToString(CultureInfo.InvariantCulture), $"Repeat {o.GifLoopCount} times");
+        RecQualitySlider.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == Avalonia.Controls.Primitives.RangeBase.ValueProperty) RecQualityValue.Text = ((int)RecQualitySlider.Value).ToString(CultureInfo.InvariantCulture);
+        };
+        RecGifStrengthSlider.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == Avalonia.Controls.Primitives.RangeBase.ValueProperty) RecGifStrengthValue.Text = ((int)RecGifStrengthSlider.Value) + "%";
+        };
+        RecQualityValue.Text = ((int)RecQualitySlider.Value).ToString(CultureInfo.InvariantCulture);
+        RecGifStrengthValue.Text = ((int)RecGifStrengthSlider.Value) + "%";
+        UpdateRecordingEnabledState();
+    }
+
+    private RoeSnipSettings ApplyRecordingFields(RoeSnipSettings s)
+    {
+        double bitrateMbps = double.TryParse(RecBitrateBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double b)
+            ? b : s.RecBitrateKbps / 1000.0;
+        double keyframe = double.TryParse(RecKeyframeBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double k)
+            ? k : s.RecKeyframeSeconds;
+        return s with
+        {
+            RecRateControl = Tag(RecRateControlCombo, s.RecRateControl),
+            RecQuality = (int)RecQualitySlider.Value,
+            RecBitrateKbps = (int)Math.Round(bitrateMbps * 1000),
+            RecEncoder = Tag(RecEncoderCombo, s.RecEncoder),
+            RecKeyframeSeconds = keyframe,
+            RecAudioBitrateKbps = TagInt(RecAudioCombo, s.RecAudioBitrateKbps),
+            RecScalePercent = TagInt(RecScaleCombo, s.RecScalePercent),
+            RecShowCursor = RecShowCursorCheck.IsChecked != false,
+            RecCountdownSeconds = TagInt(RecCountdownCombo, s.RecCountdownSeconds),
+            RecMaxDurationSeconds = TagInt(RecMaxDurationCombo, s.RecMaxDurationSeconds),
+            RecGifColors = TagInt(RecGifColorsCombo, s.RecGifColors),
+            RecGifDither = Tag(RecGifDitherCombo, s.RecGifDither),
+            RecGifDitherStrength = (int)RecGifStrengthSlider.Value,
+            RecGifLoopCount = TagInt(RecGifLoopCombo, s.RecGifLoopCount),
+        };
+    }
+
+    private void UpdateRecordingEnabledState()
+    {
+        string mode = Tag(RecRateControlCombo, "Auto");
+        RecQualitySlider.IsEnabled = mode == "ConstantQuality";
+        RecBitrateBox.IsEnabled = mode == "Bitrate";
+    }
+
+    private void RecRateControlCombo_SelectionChanged(object? sender, SelectionChangedEventArgs e) => UpdateRecordingEnabledState();
+
     public void FocusInstantCapture()
     {
         if (!InstantCaptureSection.IsVisible)
@@ -937,6 +1031,7 @@ public partial class SettingsWindow : Avalonia.Controls.Window
             UpdateCheckFrequency = (UpdateFrequencyCombo.SelectedItem as ComboBoxItem)?.Tag as string
                 ?? _current.UpdateCheckFrequency,
         };
+        updated = ApplyRecordingFields(updated);
 
         try
         {

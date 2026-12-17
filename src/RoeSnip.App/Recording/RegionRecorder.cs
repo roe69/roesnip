@@ -51,6 +51,9 @@ internal sealed class RegionRecorder : IDisposable
     /// position changes, never width/height. Lock-free; safe to call from the UI thread mid-drag.</summary>
     public void SetOrigin(int left, int top) => _source.SetOrigin(left, top);
 
+    /// <summary>See <see cref="IRegionCaptureSource.SetShowCursor"/>; call before <see cref="Start"/>.</summary>
+    public void SetShowCursor(bool show) => _source.SetShowCursor(show);
+
     public void Start() => _source.Start();
 
     /// <summary>See <see cref="IRegionCaptureSource.TryFlushPendingInitialFrame"/> (spanning takes).</summary>
