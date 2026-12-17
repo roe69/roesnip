@@ -1179,6 +1179,7 @@ public static class OverlayController
                 return;
             }
 
+            RoeSnip.Core.Recording.RecordLatency.Begin();
             if (_spanningVirtual is { } spanRect && _spanningPrimaryWindow is { } primary)
             {
                 SdrImage spanRendered;
@@ -1191,6 +1192,7 @@ public static class OverlayController
                     FileLog.Write($"RoeSnip: spanning-selection record render failed: {ex.Message}");
                     return;
                 }
+                RoeSnip.Core.Recording.RecordLatency.Mark("render");
                 Finish(new OverlayResult(
                     primary.Monitor, primary.SelectionPx ?? default, spanRendered, primary.Frame,
                     CopyPerformed: false, SavedPngPath: null, SaveHdrRequested: false,
@@ -1229,6 +1231,7 @@ public static class OverlayController
                 SaveHdrRequested: false,
                 RecordingRequested: new RecordingRequest(format));
 
+            RoeSnip.Core.Recording.RecordLatency.Mark("render");
             Finish(result);
         }
 

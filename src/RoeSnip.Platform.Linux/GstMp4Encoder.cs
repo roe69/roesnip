@@ -392,7 +392,15 @@ file static class ModuleInit
             () => OperatingSystem.IsLinux(),
             (microphone, systemAudio) => GstAudioCaptureDevice.TryStart(microphone, systemAudio));
 
-        // Evaluated per recording session; degrades to GIF-only and silent exactly as before
+        // Encoder probes (a few test frames each) run at idle, not when a take starts.
+        RecordingCapabilitiesRegistry.RegisterWarmup(() =>
+        {
+            if (!OperatingSystem.IsLinux() || !CanEncodeMp4) return;
+            ProbeVideo(Mp4EncoderChoice.Auto);
+            if (CanEncodeAudio) ProbeAudio();
+        });
+
+        // Cached after the first answer; degrades to GIF-only and silent exactly as before
         // when GStreamer or an encoder is missing.
         RecordingCapabilitiesRegistry.Register(
             () => OperatingSystem.IsLinux(),

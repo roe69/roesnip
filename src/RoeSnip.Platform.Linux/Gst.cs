@@ -104,6 +104,7 @@ internal static unsafe class Gst
         lock (s_initGate)
         {
             if (s_available is bool again) return again;
+            var initWatch = System.Diagnostics.Stopwatch.StartNew();
             GstStack.Select();
             try
             {
@@ -133,7 +134,7 @@ internal static unsafe class Gst
             }
             if (s_available == true)
             {
-                FileLog.Write($"RoeSnip: GStreamer initialised, stack {GstStack.Description}");
+                FileLog.Write($"RoeSnip: GStreamer initialised in {initWatch.ElapsedMilliseconds} ms, stack {GstStack.Description}");
             }
             else
             {

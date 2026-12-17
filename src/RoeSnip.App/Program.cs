@@ -678,6 +678,7 @@ public static class AppComposition
                         var selectionPx = result.SpanningVirtualSelectionPx is { } spanAbs
                             ? RoeSnip.Core.Recording.MultiMonitorRecording.ToMonitorRelative(spanAbs, result.Monitor)
                             : result.SelectionPx;
+                        RoeSnip.Core.Recording.RecordLatency.Mark("overlay close");
                         StartRecording(result.Monitor, capturedMonitors, selectionPx, rec.Format, settings, notifier);
                         handedOffToRecording = true;
                     }
