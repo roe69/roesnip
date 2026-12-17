@@ -30,6 +30,27 @@ public class GnomeShellExtensionTests
     }
 
     [Fact]
+    public void ExtensionJs_CallsTheResidentOverDBusAndFallsBackToSpawning()
+    {
+        string js = GnomeShellExtension.ExtensionJs;
+        Assert.Contains("'net.roelite.roesnip.Resident'", js);
+        Assert.Contains("'Capture'", js);
+        Assert.Contains("new GLib.Variant('(t)', [keyUs])", js);
+        Assert.Contains("GLib.get_monotonic_time()", js);
+        Assert.Contains("CALL_TIMEOUT_MS = 1000", js);
+        Assert.Contains("this._spawn(command)", js);
+        Assert.Contains("create_from_commandline", js);
+        Assert.Contains("_closeMenus", js);
+    }
+
+    [Fact]
+    public void Metadata_CarriesAVersionSoTheInstalledCopyIsRewritten()
+    {
+        var doc = System.Text.Json.JsonDocument.Parse(GnomeShellExtension.MetadataJson);
+        Assert.True(doc.RootElement.GetProperty("version").GetInt32() >= 2);
+    }
+
+    [Fact]
     public void Sources_AreAscii()
     {
         Assert.All(GnomeShellExtension.ExtensionJs + GnomeShellExtension.MetadataJson, c => Assert.True(c < 128));

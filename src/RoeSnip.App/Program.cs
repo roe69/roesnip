@@ -572,9 +572,15 @@ public static class AppComposition
             var captureService = new CaptureService();
             // Linux has no per-window capture exclusion: our own windows leave the screen first.
             var hidden = AppShell.CaptureWindowHider.HideVisible();
+            // The overlay image's tone-map options go with the capture: Linux HDR tone-maps on the GPU
+            // and defers the half-float readback.
+            var toneMapOpts = new Core.Color.ToneMapOptions(
+                Knee: settings.ToneMapKneeOverride ?? 0.90,
+                PeakOverride: settings.ToneMapPeakOverride);
             var captureTask = Task.Run(() =>
             {
                 hidden?.WaitUntilOffScreen();
+                using var snapshotScope = Core.Capture.CaptureContext.BeginSnapshotToneMap(toneMapOpts);
                 return captureService.CaptureAll();
             });
             if (hidden is not null) _ = captureTask.ContinueWith(_ => hidden.Reshow(), TaskScheduler.Default);
@@ -624,10 +630,6 @@ public static class AppComposition
             // "saved" balloon) has completed, on every path (cancel, exception).
             try
             {
-                var toneMapOpts = new Core.Color.ToneMapOptions(
-                    Knee: settings.ToneMapKneeOverride ?? 0.90,
-                    PeakOverride: settings.ToneMapPeakOverride);
-
                 // Tone-map the per-monitor previews in parallel - each frame is independent, and
                 // even though ToneMapper already parallelizes over rows internally, overlapping
                 // the frames still shaves the per-frame scan/setup serialization on a
@@ -639,6 +641,7 @@ public static class AppComposition
                 var toneMapTask = Task.Run(() => Parallel.For(0, frames.Count, i =>
                 {
                     previews[i] = SdrImage.FromCapturedFrame(frames[i], toneMapOpts);
+                    Overlay.DisplayBitmapCache.Prepare(previews[i]); // the window's bitmap, built off the UI thread
                 }));
                 // Linux/macOS: the dim goes up now that the pixels are read, while the tone map
                 // runs (Windows showed its flash at the trigger). Released in the finally below.
@@ -958,6 +961,16 @@ public static class Program
         if (args.Length == 1 && args[0] == "--disable-elevated-startup")
         {
             return AppComposition.RunDisableElevatedStartupCli?.Invoke() ?? 1;
+        }
+
+        // Bare `capture` with a resident running (the GNOME gsd keybinding spawns this on every key
+        // press): poke it and exit before anything below loads - no platform assemblies (their module
+        // initializers include the GStreamer stack selection, setenv + dlopen), no settings, no Avalonia.
+        if (args.Length == 1 && args[0] == "capture"
+            && AppShell.SingleInstance.IsResidentRunning()
+            && AppShell.SingleInstance.SignalExistingInstance(AppShell.InstanceSignal.TriggerCapture))
+        {
+            return 0;
         }
 
         // Platform assemblies self-register their ICaptureBackend via [ModuleInitializer], which

@@ -579,6 +579,86 @@ internal sealed unsafe class HdrScreenCastStream : IScreenCastStream
         return frame;
     }
 
+    private bool _gpuSnapshotOff;
+
+    /// <summary>The snapshot read on the GPU: the whole monitor tone-mapped with the per-frame curve
+    /// (frame max from a reduction pass, <paramref name="opts"/> as the CPU path gets them) and read
+    /// back as 8-bit, attached to the frame as its SDR overlay image. The half-float frame (HDR save,
+    /// loupe nits, colour pick) is a private GPU copy read back on first use or by
+    /// <see cref="CapturedFrame.Prefetch"/>. Null with <paramref name="why"/> when the GPU path cannot
+    /// serve this frame (the caller then uses <see cref="ReadFrame"/>).</summary>
+    public CapturedFrame? ReadSnapshotToneMapped(MonitorInfo monitor, double maxLuminanceNits, ToneMapOptions opts,
+        out string why, out string timing)
+    {
+        why = "";
+        timing = "";
+        if (_gpuSnapshotOff)
+        {
+            why = "GPU snapshot tone map is off for this stream";
+            return null;
+        }
+        var watch = Stopwatch.StartNew();
+        int w, h;
+        byte[] sdr;
+        DmaBufGl.Target? copy;
+        var hdrMonitor = PqBt2020.HdrMonitor(monitor, maxLuminanceNits);
+        lock (_gate)
+        {
+            if (_target is null || Sequence == 0)
+            {
+                why = "no HDR frame yet";
+                return null;
+            }
+            w = _target.Width;
+            h = _target.Height;
+            if (w != monitor.BoundsPx.Width || h != monitor.BoundsPx.Height)
+            {
+                why = $"stream buffer {w}x{h} is not the monitor's size";
+                return null;
+            }
+            sdr = new byte[w * h * 4];
+            string? err = _owner.Gl.ReadToneMappedKeepingCopy(_target, opts, hdrMonitor, sdr, out copy);
+            if (err is not null || copy is null)
+            {
+                _gpuSnapshotOff = true;
+                why = err ?? "no GPU copy";
+                return null;
+            }
+        }
+        long gpuMs = watch.ElapsedMilliseconds;
+        var gl = _owner.Gl;
+        var lease = new GlTargetLease(gl, copy!);
+        var frame = PqBt2020.CreateLazyFrame(() =>
+        {
+            var loadWatch = Stopwatch.StartNew();
+            var raw = new byte[w * h * 8];
+            string? err = gl.ReadHalf(copy!, 0, 0, w, h, raw);
+            if (err is not null) throw new InvalidOperationException("HDR copy readback failed: " + err);
+            FileLog.Write($"RoeSnip: HDR copy {monitor.DeviceName} read back in {loadWatch.ElapsedMilliseconds} ms");
+            return raw;
+        }, w, h, monitor, maxLuminanceNits, lease);
+        frame.SetPreview(new SdrImage(w, h, sdr), opts);
+        timing = $"gpu tone map {gpuMs} ms (8-bit readback, hdr copy deferred)";
+        return frame;
+    }
+
+    private sealed class GlTargetLease : IDisposable
+    {
+        private readonly DmaBufGl _gl;
+        private DmaBufGl.Target? _target;
+
+        public GlTargetLease(DmaBufGl gl, DmaBufGl.Target target)
+        {
+            _gl = gl;
+            _target = target;
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _target, null) is { } t) _gl.DestroyTarget(t);
+        }
+    }
+
     /// <summary>Snapshot copy: the region tone-mapped to BGRA8 with the Core tone-mapper (per-frame options).</summary>
     public bool TryCopy(int srcLeft, int srcTop, int outWidth, int outHeight,
         int monitorWidth, int monitorHeight, byte[] dest, out long sequence, out long presentedNs, out string? sizeNote)

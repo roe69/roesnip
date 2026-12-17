@@ -53,6 +53,11 @@ public static class OverlayController
 
     private static OverlaySession? s_activeSession; // UI thread only
 
+    /// <summary>", N ms after the key" when the key press time came with the request (GNOME shell
+    /// extension over D-Bus), else empty.</summary>
+    internal static string KeySuffix() =>
+        RoeSnip.App.AppShell.KeyTimeClock.ElapsedMs() is { } ms ? $", {ms:0} ms after the key" : "";
+
     internal static bool IsSessionActive => s_activeSession is not null;
 
     internal static RectPhysical? GetSelectionForAutomation() => s_activeSession?.GetSelectionForAutomation();
@@ -281,7 +286,7 @@ public static class OverlayController
             if (trigger != 0)
             {
                 // Same clock as first-overlay-visible: the dim's lead is the difference.
-                FileLog.Write($"RoeSnip: hotkey-to-dim {System.Diagnostics.Stopwatch.GetElapsedTime(trigger).TotalMilliseconds:0} ms (after the capture read)");
+                FileLog.Write($"RoeSnip: hotkey-to-dim {System.Diagnostics.Stopwatch.GetElapsedTime(trigger).TotalMilliseconds:0} ms (after the capture read){KeySuffix()}");
             }
             s_flashUsers++;
             return true;
@@ -599,7 +604,7 @@ public static class OverlayController
             }
             _virtualDesktopBounds = SpanningSelectionMath.ComputeVirtualDesktopBounds(monitorBoundsForVdb);
             FileLog.Write($"RoeSnip: overlay windows ready in {buildWatch.ElapsedMilliseconds} ms " +
-                $"(pool {poolHits}/{monitors.Count})");
+                $"(pool {poolHits}/{monitors.Count}) [{string.Join("; ", _windows.Select(w => w.InitStages))}]");
         }
 
         private IDisposable? _pointerHook;
@@ -681,6 +686,7 @@ public static class OverlayController
             // (mixed-DPI discipline). A frame with no exactly-matching screen
             // is skipped (logged inside TryPlaceOnScreen), never guessed.
             var placed = new List<OverlayWindow>();
+            long placeStart = System.Diagnostics.Stopwatch.GetTimestamp();
             foreach (var window in _windows)
             {
                 if (window.TryPlaceOnScreen())
@@ -723,13 +729,18 @@ public static class OverlayController
             // already shown must be force-closed rather than left stranded, topmost, on screen with
             // no way for the user to dismiss it (same audit finding C.3 as the WPF version).
             var shown = new List<OverlayWindow>();
+            var showStages = new List<string>(_windows.Count);
+            long showStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            double placeMs = System.Diagnostics.Stopwatch.GetElapsedTime(placeStart, showStart).TotalMilliseconds;
             try
             {
                 foreach (var window in _windows)
                 {
+                    long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
                     window.Closed += (_, _) => Finish(null);
                     window.Show();
                     shown.Add(window);
+                    showStages.Add($"{window.Monitor.DeviceName} show {System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds:0.#} ms");
                     OnOverlayShown(window);
                 }
 
@@ -740,10 +751,13 @@ public static class OverlayController
                 // steal keyboard focus back onto a still-on-screen (until its own deferred hide)
                 // flash window. See FlashDimmer.InvalidateForegroundClaim's own doc comment.
                 FlashDimmer.InvalidateForegroundClaim();
+                long activateStart = System.Diagnostics.Stopwatch.GetTimestamp();
                 _activeWindow.ActivateForKeyboard();
                 OverlayKeyboardFocus.Claim(_activeWindow, "session-start");
                 _sessionKeyHook = OverlayKeyboardFocus.InstallSessionKeys(
                     _windows, () => _activeWindow, _settings, () => _finished);
+                FileLog.Write($"RoeSnip: overlay stages: place {placeMs:0.#} ms, " +
+                    $"{string.Join(", ", showStages)}, activate+keys {System.Diagnostics.Stopwatch.GetElapsedTime(activateStart).TotalMilliseconds:0.#} ms");
             }
             catch
             {
@@ -793,13 +807,14 @@ public static class OverlayController
             if (_shownCount == 1)
             {
                 FileLog.Write(
-                    $"RoeSnip: first-overlay-visible {elapsedMs:0} ms (monitor {window.Monitor.Index})");
+                    $"RoeSnip: first-overlay-visible {elapsedMs:0} ms (monitor {window.Monitor.Index}){KeySuffix()}");
             }
             bool allShown = _shownCount == _windows.Count;
             if (allShown)
             {
-                FileLog.Write($"RoeSnip: all-overlays-visible {elapsedMs:0} ms");
+                FileLog.Write($"RoeSnip: all-overlays-visible {elapsedMs:0} ms{KeySuffix()}");
                 PostCaptureDimmer.HideAllSoon(); // Linux/macOS: a dim on a monitor that got no overlay
+                foreach (var w in _windows) w.Frame.Prefetch(); // HDR half-float copy, off the UI thread
             }
 
             string deviceName = window.Monitor.DeviceName;

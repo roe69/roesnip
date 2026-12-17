@@ -362,6 +362,7 @@ public partial class OverlayWindow : Window
         {
             throw new InvalidOperationException("An overlay window takes one session only.");
         }
+        long stageStart = Stopwatch.GetTimestamp();
         _frame = frame;
         _preview = preview;
         _liveSettings = settings;
@@ -381,11 +382,13 @@ public partial class OverlayWindow : Window
         // Nearest-neighbor scaling for the frozen preview, same as the WPF version's
         // BitmapScalingMode.NearestNeighbor - on an all-96-DPI machine this is a 1:1 blit anyway.
         RenderOptions.SetBitmapInterpolationMode(_previewImage, BitmapInterpolationMode.None);
-        _previewBitmap = preview.ToDisplayBitmap();
+        _previewBitmap = DisplayBitmapCache.Take(preview, out bool bitmapPrepared, out long bitmapMs);
         _previewImage.Source = _previewBitmap;
         _annotations.PreviewSource = preview; // Pixelate tool mosaics these pixels (raw SdrImage, not the Avalonia bitmap)
         _magnifier.SampleRadius = Magnifier.MaxSampleRadius; // every session opens at max zoom out
         _magnifier.Formats = settings; // item 22: ordered ColorFormats-driven loupe value lines
+
+        long setupMs = (long)Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds - bitmapMs;
 
         // O4 audit fix: free the preview bitmap on every path this window stops being used -
         // the normal Closed path, AND CloseOverlay() below covers windows that were placed but
@@ -443,7 +446,14 @@ public partial class OverlayWindow : Window
                 AdoptRenderScaling("changed to");
             }
         };
+
+        long totalMs = (long)Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds;
+        InitStages = $"{frame.Monitor.DeviceName} bitmap {bitmapMs} ms ({(bitmapPrepared ? "prepared" : "inline")}), " +
+            $"pre-bitmap {setupMs} ms, handlers {totalMs - setupMs - bitmapMs} ms";
     }
+
+    /// <summary>Stage timings of this window's <see cref="Initialize"/>, for the session's ready log.</summary>
+    internal string InitStages { get; private set; } = "";
 
     private void AdoptRenderScaling(string when)
     {

@@ -2158,6 +2158,11 @@ because a correct implementation needs live hardware this repo cannot exercise.
   off-screen move and DPI pin inside OverlayWindow. Log per session: `overlay windows ready in N
   ms (pool H/N)`, refill: `overlay pool built N window(s) in N ms`; compare with
   `first-overlay-visible` before deciding whether the shown/rendered stage is worth porting.
+  Each monitor's display bitmap is built on the thread pool while the tone map and dim run
+  (`Overlay/DisplayBitmapCache.cs`, every OS); `overlay windows ready` lists per-window stages and
+  `overlay stages: place, show, activate+keys` follows. Linux HDR snapshot: the overlay image is
+  tone-mapped on the GPU (Linux only; Windows/macOS capture paths already hand over SDR or tone-map
+  natively) and the half-float frame is read back lazily (`HDR copy <monitor> read back in N ms`).
   Avalonia Windows ports WPF tiers 1 and 2 only: tier 3 injects an Alt press and stays out (no
   synthetic input). Its hook acts only while no overlay window is the foreground window, swallows
   the fixed overlay keys (`OverlayShortcuts.FixedActionFor`) and the Copy/Upload shortcuts, and
