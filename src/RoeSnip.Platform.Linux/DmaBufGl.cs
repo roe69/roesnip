@@ -318,7 +318,12 @@ internal sealed unsafe class DmaBufGl : IDisposable
     public Target CreateTarget(int width, int height, bool eightBit = false)
     {
         Target? t = null;
-        Invoke(() =>
+        Invoke(() => t = CreateTargetOnThread(width, height, eightBit));
+        return t!;
+    }
+
+    private Target CreateTargetOnThread(int width, int height, bool eightBit)
+    {
         {
             var target = new Target { Width = width, Height = height };
             uint tex, fbo, src;
@@ -356,9 +361,8 @@ internal sealed unsafe class DmaBufGl : IDisposable
             target.Texture = tex;
             target.Fbo = fbo;
             target.SrcTexture = src;
-            t = target;
-        });
-        return t!;
+            return target;
+        }
     }
 
     public void DestroyTarget(Target t)
@@ -500,6 +504,41 @@ internal sealed unsafe class DmaBufGl : IDisposable
         if (dest.Length < width * height * 4) return "destination too small";
         string? error = null;
         Invoke(() => error = ToneMapOnThread(t, x, y, width, height, opts, monitor, dest));
+        return error;
+    }
+
+    /// <summary>Snapshot copy of an HDR target: tone-maps the whole frame on the GPU into
+    /// <paramref name="dest"/> (tight B,G,R,A bytes, the SDR overlay image) and, in the same GL job
+    /// so no newer frame can intervene, blits the half-float frame into <paramref name="copy"/>, a
+    /// private target the lazy HDR readback reads later. Null on success (the caller destroys
+    /// <paramref name="copy"/> with <see cref="DestroyTarget"/>), else the reason.</summary>
+    public string? ReadToneMappedKeepingCopy(Target t, ToneMapOptions opts, MonitorInfo monitor, byte[] dest,
+        out Target? copy)
+    {
+        if (dest.Length < t.Width * t.Height * 4) { copy = null; return "destination too small"; }
+        string? error = null;
+        Target? made = null;
+        Invoke(() =>
+        {
+            error = ToneMapOnThread(t, 0, 0, t.Width, t.Height, opts, monitor, dest);
+            if (error is not null) return;
+            made = CreateTargetOnThread(t.Width, t.Height, eightBit: false);
+            glBindFramebuffer(0x8CA8, t.Fbo);    // GL_READ_FRAMEBUFFER
+            glBindFramebuffer(0x8CA9, made.Fbo); // GL_DRAW_FRAMEBUFFER
+            glBlitFramebuffer(0, 0, t.Width, t.Height, 0, 0, t.Width, t.Height, 0x4000, Nearest);
+            made.PresentedNs = t.PresentedNs;
+            int err = glGetError();
+            if (err != 0)
+            {
+                error = $"GL error 0x{err:X} copying the frame";
+                uint tex = made.Texture, fbo = made.Fbo, src = made.SrcTexture;
+                glDeleteFramebuffers(1, &fbo);
+                glDeleteTextures(1, &tex);
+                glDeleteTextures(1, &src);
+                made = null;
+            }
+        });
+        copy = made;
         return error;
     }
 
@@ -681,6 +720,7 @@ internal sealed unsafe class DmaBufGl : IDisposable
     [DllImport(GlLib)] private static extern void glUseProgram(uint program);
     [DllImport(GlLib)] private static extern void glDrawArrays(int mode, int first, int count);
     [DllImport(GlLib)] private static extern void glReadPixels(int x, int y, int w, int h, int format, int type, IntPtr data);
+    [DllImport(GlLib)] private static extern void glBlitFramebuffer(int sx0, int sy0, int sx1, int sy1, int dx0, int dy0, int dx1, int dy1, int mask, int filter);
     [DllImport(GlLib)] private static extern void glPixelStorei(int pname, int param);
     [DllImport(GlLib)] private static extern void glFinish();
     [DllImport(GlLib)] private static extern int glGetError();

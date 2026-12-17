@@ -1,5 +1,8 @@
 using System;
 using System.Numerics;
+using System.Threading;
+using System.Threading.Tasks;
+using RoeSnip.Core.Imaging;
 using RoeSnip.Core.Color;
 
 namespace RoeSnip.Core.Capture;
@@ -54,6 +57,14 @@ public sealed class CapturedFrame : IDisposable
     private byte[]? _pixels;
     private Action<byte[]>? _release;
 
+    // Deferred pixels (see CreateLazy): the loader runs once, under _gate, on first read.
+    private readonly object _gate = new();
+    private Func<byte[]>? _loader;
+    private IDisposable? _backing;
+    private bool _disposed;
+    private SdrImage? _preview;
+    private ToneMapOptions _previewOptions;
+
     /// <param name="release">Called once with the pixel array on Dispose (a pooled buffer goes back);
     /// nothing may read the frame after Dispose.</param>
     public CapturedFrame(
@@ -70,11 +81,74 @@ public sealed class CapturedFrame : IDisposable
         _pixels = pixels;
     }
 
-    public ReadOnlySpan<byte> Row(int y)
+    /// <summary>A frame whose pixels are produced on first read (or <see cref="Prefetch"/>): the Linux
+    /// snapshot tone-maps on the GPU and defers the half-float readback until the HDR copy, the loupe
+    /// nits or a colour pick needs it. <paramref name="backing"/> (the GPU copy the loader reads) is
+    /// disposed with the frame, after any loader still running.</summary>
+    public static CapturedFrame CreateLazy(
+        FrameFormat format, int width, int height, int stride, Func<byte[]> loader,
+        MonitorInfo monitor, double sdrWhiteInBufferUnits, IDisposable? backing)
     {
-        var pixels = _pixels ?? throw new ObjectDisposedException(nameof(CapturedFrame));
-        return pixels.AsSpan(y * Stride, Width * BytesPerPixel);
+        var frame = new CapturedFrame(format, width, height, stride, null!, monitor, sdrWhiteInBufferUnits);
+        frame._loader = loader;
+        frame._backing = backing;
+        return frame;
     }
+
+    /// <summary>True while a lazy frame has not read its pixels yet.</summary>
+    public bool IsPending => Volatile.Read(ref _pixels) is null && Volatile.Read(ref _loader) is not null;
+
+    /// <summary>Starts loading a lazy frame on the thread pool so the first reader does not wait.</summary>
+    public void Prefetch()
+    {
+        if (!IsPending) return;
+        _ = Task.Run(() =>
+        {
+            try { Pixels(); } catch (Exception) { /* a reader sees the failure itself */ }
+        });
+    }
+
+    /// <summary>Hands over the SDR image the capturer already tone-mapped with
+    /// <paramref name="options"/> (the GPU path); SdrImage.FromCapturedFrame returns it when asked
+    /// for the same options, else maps the pixels itself.</summary>
+    public void SetPreview(SdrImage image, ToneMapOptions options)
+    {
+        lock (_gate)
+        {
+            _preview = image;
+            _previewOptions = options;
+        }
+    }
+
+    /// <summary>The pre-mapped image for exactly these options, once; null otherwise.</summary>
+    public SdrImage? TakePreview(ToneMapOptions options)
+    {
+        lock (_gate)
+        {
+            if (_preview is null || !_previewOptions.Equals(options)) return null;
+            var image = _preview;
+            _preview = null;
+            return image;
+        }
+    }
+
+    private byte[] Pixels()
+    {
+        var pixels = Volatile.Read(ref _pixels);
+        if (pixels is not null) return pixels;
+        lock (_gate)
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(CapturedFrame));
+            if (_pixels is null)
+            {
+                _pixels = _loader?.Invoke() ?? throw new ObjectDisposedException(nameof(CapturedFrame));
+                _loader = null;
+            }
+            return _pixels;
+        }
+    }
+
+    public ReadOnlySpan<byte> Row(int y) => Pixels().AsSpan(y * Stride, Width * BytesPerPixel);
 
     /// <summary>Reads pixel (x,y) in this frame's own buffer units (NOT nits) - for Fp16ScRgb this is
     /// the raw linear value (Windows scRGB or macOS EDR, per SdrWhiteInBufferUnits); for Bgra8Srgb
@@ -119,7 +193,19 @@ public sealed class CapturedFrame : IDisposable
 
     public void Dispose()
     {
-        var pixels = System.Threading.Interlocked.Exchange(ref _pixels, null);
-        if (pixels is not null) System.Threading.Interlocked.Exchange(ref _release, null)?.Invoke(pixels);
+        byte[]? pixels;
+        IDisposable? backing;
+        lock (_gate)
+        {
+            _disposed = true;
+            pixels = _pixels;
+            _pixels = null;
+            _loader = null;
+            _preview = null;
+            backing = _backing;
+            _backing = null;
+        }
+        if (pixels is not null) Interlocked.Exchange(ref _release, null)?.Invoke(pixels);
+        backing?.Dispose();
     }
 }

@@ -83,7 +83,18 @@ public sealed class ScreenCastCapturer : IScreenCapturer
 
         if (stream is HdrScreenCastStream { Is8Bit: false } hdr)
         {
-            var frame = hdr.ReadFrame(monitor, HdrDisplayProbe.PeakNits(monitor.DeviceName), out string why, out string timing);
+            double peakNits = HdrDisplayProbe.PeakNits(monitor.DeviceName);
+            CapturedFrame? frame = null;
+            string why = "", timing = "";
+            if (CaptureContext.SnapshotToneMap is { } snapshotOpts)
+            {
+                frame = hdr.ReadSnapshotToneMapped(monitor, peakNits, snapshotOpts, out why, out timing);
+                if (frame is null)
+                {
+                    FileLog.Write($"RoeSnip: GPU snapshot tone map {monitor.DeviceName} unavailable ({why}); using the CPU path");
+                }
+            }
+            frame ??= hdr.ReadFrame(monitor, peakNits, out why, out timing);
             if (frame is not null)
             {
                 FileLog.Write($"RoeSnip: HDR screencast frame {monitor.DeviceName}: {timing}");

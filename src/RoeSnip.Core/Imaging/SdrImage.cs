@@ -35,7 +35,7 @@ public sealed class SdrImage
     /// docs/architecture.md ("BGRA8-source frames bypass the tone-mapper entirely"), so no call site needs
     /// to know or duplicate that branch.</summary>
     public static SdrImage FromCapturedFrame(CapturedFrame frame, Color.ToneMapOptions opts) =>
-        FromCapturedFrame(frame, opts, reuseOutput: null);
+        frame.TakePreview(opts) ?? FromCapturedFrame(frame, opts, reuseOutput: null);
 
     /// <summary><paramref name="reuseOutput"/>: recording-cadence call sites (up to 50fps - item 20)
     /// pass a persistent, exactly-frame-sized buffer here to avoid a fresh (LOH-sized) allocation per

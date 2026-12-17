@@ -97,13 +97,29 @@ public static class PqBt2020
         byte[] pixels, int stride, int width, int height, MonitorInfo monitor, double maxLuminanceNits)
     {
         ConvertInPlace(pixels, stride, width, height);
-        var hdrMonitor = monitor with
+        return new CapturedFrame(FrameFormat.Fp16ScRgb, width, height, stride, pixels,
+            HdrMonitor(monitor, maxLuminanceNits), sdrWhiteInBufferUnits: ReferenceWhiteNits / ScRgbNits);
+    }
+
+    /// <summary>The monitor description a PQ frame carries (SDR white 203 nits, EDID peak).</summary>
+    public static MonitorInfo HdrMonitor(MonitorInfo monitor, double maxLuminanceNits) => monitor with
+    {
+        AdvancedColorActive = true,
+        SdrWhiteNits = ReferenceWhiteNits,
+        MaxLuminanceNits = maxLuminanceNits > 0 ? maxLuminanceNits : 1000.0,
+    };
+
+    /// <summary>Like <see cref="CreateFrame"/>, but the half RGBA PQ BT.2020 bytes come from
+    /// <paramref name="loadRaw"/> on first read and are converted in place then.</summary>
+    public static CapturedFrame CreateLazyFrame(
+        Func<byte[]> loadRaw, int width, int height, MonitorInfo monitor, double maxLuminanceNits, IDisposable? backing)
+    {
+        int stride = width * 8;
+        return CapturedFrame.CreateLazy(FrameFormat.Fp16ScRgb, width, height, stride, () =>
         {
-            AdvancedColorActive = true,
-            SdrWhiteNits = ReferenceWhiteNits,
-            MaxLuminanceNits = maxLuminanceNits > 0 ? maxLuminanceNits : 1000.0,
-        };
-        return new CapturedFrame(FrameFormat.Fp16ScRgb, width, height, stride, pixels, hdrMonitor,
-            sdrWhiteInBufferUnits: ReferenceWhiteNits / ScRgbNits);
+            var raw = loadRaw();
+            ConvertInPlace(raw, stride, width, height);
+            return raw;
+        }, HdrMonitor(monitor, maxLuminanceNits), ReferenceWhiteNits / ScRgbNits, backing);
     }
 }

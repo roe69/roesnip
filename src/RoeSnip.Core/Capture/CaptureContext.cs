@@ -10,6 +10,27 @@ public static class CaptureContext
 
     public static bool IsBackground => s_background.Value;
 
+    private static readonly AsyncLocal<Color.ToneMapOptions?> s_snapshotToneMap = new();
+
+    /// <summary>Set around an interactive snapshot: the options its overlay image is tone-mapped
+    /// with, so a capturer that can tone-map on the GPU (Linux HDR) hands the image over with the
+    /// frame and defers the half-float readback. Null for every other capture.</summary>
+    public static Color.ToneMapOptions? SnapshotToneMap => s_snapshotToneMap.Value;
+
+    public static IDisposable BeginSnapshotToneMap(Color.ToneMapOptions options)
+    {
+        var previous = s_snapshotToneMap.Value;
+        s_snapshotToneMap.Value = options;
+        return new ToneScope(previous);
+    }
+
+    private sealed class ToneScope : IDisposable
+    {
+        private readonly Color.ToneMapOptions? _previous;
+        public ToneScope(Color.ToneMapOptions? previous) => _previous = previous;
+        public void Dispose() => s_snapshotToneMap.Value = _previous;
+    }
+
     /// <summary><c>using var _ = CaptureContext.BeginBackground();</c> around a background capture.</summary>
     public static IDisposable BeginBackground()
     {
