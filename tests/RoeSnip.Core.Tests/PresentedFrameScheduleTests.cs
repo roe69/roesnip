@@ -442,9 +442,9 @@ public class PresentedFrameScheduleTests
             if (frames[k].Index - frames[k - 1].Index == m) even++;
             Assert.True(frames[k].Stamp - frames[k - 1].Stamp >= Ns / fps / 2);
         }
-        // GIF: every frame two steps. MP4: a late change right after an early one is under half an
-        // interval from it and waits for the next (one frame of two steps).
-        Assert.True(fps == 50 ? even == steps : even * 100 >= steps * 95, $"{even} of {steps} frames were {m} step(s)");
+        // GIF: two steps per frame, MP4: one. 5% of the changes land a stream frame late, so up to
+        // that share of frames may take one step more or less.
+        Assert.True(even * 100 >= steps * 95, $"{even} of {steps} frames were {m} step(s)");
         // The stamps sit on a grid of m content steps (30 fps for the GIF): every gap is about one
         // step (the stamps follow the content phase in small shifts, never a whole beat).
         if (fps == 50)
