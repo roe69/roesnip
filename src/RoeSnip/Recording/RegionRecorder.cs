@@ -93,6 +93,9 @@ internal sealed class RegionRecorder : IDisposable
     /// Map/memcpy work, and nothing enters <see cref="Frames"/> during a pause.</summary>
     public volatile bool Paused;
 
+    /// <summary>Draw the pointer into the take (RecordingOptions.ShowCursor); set before Start.</summary>
+    public bool ShowCursor = true;
+
     /// <summary>Raised (at most once) if the GPU readback throws mid-recording (TDR, monitor
     /// unplug) - WGC's FrameArrived runs on a COM/threadpool thread, so an unhandled exception
     /// there could crash the process outright; the recorder catches it instead and hands the
@@ -147,7 +150,7 @@ internal sealed class RegionRecorder : IDisposable
         _framePool = Direct3D11CaptureFramePool.CreateFreeThreaded(
             _resources.WinrtDevice, pixelFormat, 2 /* double-buffer, unlike WgcCapturer's single-shot 1 */, _resources.Item.Size);
         _session = _framePool.CreateCaptureSession(_resources.Item);
-        _session.IsCursorCaptureEnabled = true; // per design - the recording should show the cursor
+        _session.IsCursorCaptureEnabled = ShowCursor; // RecordingOptions.ShowCursor, set before Start
         try { _session.IsBorderRequired = false; }
         catch { /* property may not exist on older Windows builds, or capability denied - accepted, same as WgcCapturer. */ }
         _framePool.FrameArrived += OnFrameArrived;

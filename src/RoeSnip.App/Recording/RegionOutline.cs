@@ -57,6 +57,11 @@ public sealed class RegionOutline : Window
     private bool _modifierHeld; // Shift/Ctrl, as last polled (Linux/macOS)
     private DispatcherTimer? _poll;
 #if LINUX_BACKEND
+    // XWayland can keep reporting a modifier as held after focus left its windows (e.g. Ctrl
+    // pressed in the snip overlay). A held state must follow a polled release, or the move tint
+    // covers the whole region for the setup, which washes out HDR content under it.
+    private bool _modifierSeenReleased;
+    private bool _staleModifierLogged;
     private RoeSnip.Platform.Linux.X11ModifierProbe? _x11Modifiers;
 #endif
 
@@ -256,6 +261,19 @@ public sealed class RegionOutline : Window
         if (OperatingSystem.IsLinux())
         {
             held = _x11Modifiers?.ShiftOrControlHeld() ?? false;
+            if (!held)
+            {
+                _modifierSeenReleased = true;
+            }
+            else if (!_modifierSeenReleased)
+            {
+                if (!_staleModifierLogged)
+                {
+                    _staleModifierLogged = true;
+                    RoeSnip.Core.Diagnostics.FileLog.Write("RoeSnip: recording frame: Shift/Ctrl reads as held since the frame opened; ignored until released");
+                }
+                held = false;
+            }
         }
 #endif
         if (OperatingSystem.IsMacOS())

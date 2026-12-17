@@ -127,6 +127,8 @@ internal sealed class RecordingChrome : Window
     private readonly DispatcherTimer _fpsDebounceTimer;
     private int _lastPersistedFps; // last value FpsChanged actually fired for - suppresses a redundant persist
     private readonly TextBlock _estimateText;
+    private readonly Button _moreOptionsButton;
+    private RoeSnip.Core.Recording.RecordingOptions _recOptions = RoeSnip.Core.Recording.RecordingOptions.Default;
     private GifSizePreset _sizePreset; // mirrors whichever size chip is currently checked
     private int _fps; // mirrors the FPS slider's current value - drives the MP4/GIF estimate
                        // together with _sizePreset; was a ctor-only readonly value pre-decoupling,
@@ -199,6 +201,8 @@ internal sealed class RecordingChrome : Window
     public event Action? ShareRequested;
     /// <summary>Available in every state - aborts the whole recording without saving.</summary>
     public event Action? CancelRequested;
+    /// <summary>Setup only: the "More options" button; the owner opens Settings at its Recording section.</summary>
+    public event Action? MoreOptionsRequested;
     public event Action<bool>? MicToggled;
     public event Action<bool>? SystemAudioToggled;
     /// <summary>Setup state's size preset row - fires once per actual selection change (clicking
@@ -450,6 +454,24 @@ internal sealed class RecordingChrome : Window
         _normalPanel.Children.Add(_fpsHeader);
         _normalPanel.Children.Add(_fpsRow);
         _normalPanel.Children.Add(_estimateText);
+        _moreOptionsButton = BuildButton("More options...", isDanger: false);
+        _moreOptionsButton.HorizontalAlignment = HAlign.Left;
+        _moreOptionsButton.Margin = new Thickness(0, 6, 0, 0);
+        _moreOptionsButton.ToolTip = "Open Settings at the Recording options";
+        _moreOptionsButton.Click += (_, _) => MoreOptionsRequested?.Invoke();
+        AutomationProperties.SetAutomationId(_moreOptionsButton, "RecordingMoreOptionsButton");
+        _normalPanel.Children.Add(_moreOptionsButton);
+        RefreshRecordingOptions();
+        MouseEnter += (_, _) => { RefreshRecordingOptions(); UpdateEstimate(); }; // back from Settings
+        // Escape aborts a running countdown (the session treats CancelRequested then as abort-countdown).
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape && _state == ChromeState.Setup && !_startStopButton.IsEnabled)
+            {
+                e.Handled = true;
+                CancelRequested?.Invoke();
+            }
+        };
         _normalPanel.Children.Add(actionRow);
 
         // Inline restart confirmation (item: "guarded by a confirmation prompt"). Built in the SAME
@@ -916,16 +938,40 @@ internal sealed class RecordingChrome : Window
         if (_format == RecordingFormat.Mp4)
         {
             bool audioEnabled = _micToggle.IsChecked == true || _systemAudioToggle.IsChecked == true;
-            double bytesPerSecond = RecordingSizeEstimator.Mp4BytesPerSecond(width, height, _fps, _sizePreset, audioEnabled);
+            double bytesPerSecond = RecordingSizeEstimator.Mp4BytesPerSecond(width, height, _fps, _sizePreset, audioEnabled, _recOptions);
             _estimateText.Text = RecordingSizeEstimator.FormatEstimate(bytesPerSecond);
         }
         else
         {
-            double bytesPerSecond = RecordingSizeEstimator.GifTypicalBytesPerSecond(width, height, _fps, _sizePreset);
+            var (sw, sh) = _recOptions.ScaledSize(width, height);
+            double bytesPerSecond = RecordingSizeEstimator.GifTypicalBytesPerSecond(sw, sh, _fps, _sizePreset);
             // GIF's estimate is a typical-activity guess (see GifTypicalBytesPerSecond's own doc
             // comment), never a bound - the suffix says so, MP4's tighter target-bitrate estimate
             // above does not get one.
             _estimateText.Text = RecordingSizeEstimator.FormatEstimate(bytesPerSecond) + " (varies with motion)";
+        }
+    }
+
+    /// <summary>Re-reads Settings > Recording for the estimate (they change in another window).</summary>
+    private void RefreshRecordingOptions()
+    {
+        try { _recOptions = RoeSnip.Core.Recording.RecordingOptions.FromSettings(RoeSnip.App.SettingsStore.Load()); }
+        catch { /* keep the last options */ }
+    }
+
+    /// <summary>Setup-phase countdown: shows the seconds left in the clock and holds Start; null
+    /// ends it (aborted or finished - ApplyState/EnterRecording take over).</summary>
+    public void ShowCountdown(int? secondsLeft)
+    {
+        if (secondsLeft is { } n)
+        {
+            _elapsedText.Text = n.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            _startStopButton.IsEnabled = false;
+        }
+        else
+        {
+            _elapsedText.Text = "00:00";
+            _startStopButton.IsEnabled = _state != ChromeState.Reviewing;
         }
     }
 
@@ -1233,6 +1279,7 @@ internal sealed class RecordingChrome : Window
         // The size estimate is a projection for a take you are about to make; once one exists it is
         // describing a hypothetical, so it goes with the settings it belongs to.
         _estimateText.Visibility = configurable ? Visibility.Visible : Visibility.Collapsed;
+        _moreOptionsButton.Visibility = configurable ? Visibility.Visible : Visibility.Collapsed;
 
         // Every action below is HIDDEN, not just disabled, in the states it does not apply to: a row
         // of grayed-out buttons is noise to read past, and this panel sits on top of whatever the

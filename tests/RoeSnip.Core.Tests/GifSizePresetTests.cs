@@ -34,9 +34,10 @@ public class GifSizePresetTests
         Assert.Equal(4, opts.PaletteReuseErrorThreshold);
         Assert.Equal(255, opts.MaxPaletteColors);
 
-        // Quality must be byte-identical to the pre-preset GifEncoderOptions() default - a
-        // recording made before this preset scheme existed must encode exactly the same today.
-        Assert.Equal(new GifEncoderOptions(), opts);
+        // Quality is the historical GifEncoderOptions() default plus the smoother-colour options
+        // (error diffusion at 0.8, previous-palette seeding); every other field stays the default.
+        Assert.Equal(new GifEncoderOptions(
+            DitherMode: GifDitherMode.SierraLite, DitherStrength: 0.8, StablePalette: true), opts);
     }
 
     [Fact]

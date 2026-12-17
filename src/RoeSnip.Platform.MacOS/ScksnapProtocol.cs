@@ -102,16 +102,22 @@ public static class ScksnapProtocol
         return bytes;
     }
 
+    /// <summary>Start-record payload. The optional trailer after the path (keyframe interval in
+    /// frames, output size) is written only when one of its three values is non-zero; an older
+    /// helper ignores the extra bytes and a request without it gets the helper's defaults
+    /// (2 s keyframes, the region size). outputWidth/outputHeight scale the region.</summary>
     public static byte[] EncodeStartRecord(
         uint displayId, int x, int y, int width, int height, int fps, byte flags,
-        uint videoBitsPerSecond, uint audioBitsPerSecond, string outputPath)
+        uint videoBitsPerSecond, uint audioBitsPerSecond, string outputPath,
+        uint keyframeFrames = 0, int outputWidth = 0, int outputHeight = 0)
     {
         byte[] path = Encoding.UTF8.GetBytes(outputPath);
         if (path.Length == 0 || path.Length > ushort.MaxValue)
         {
             throw new ArgumentException("Recording path is empty or too long.", nameof(outputPath));
         }
-        var bytes = new byte[35 + path.Length];
+        bool trailer = keyframeFrames != 0 || outputWidth != 0 || outputHeight != 0;
+        var bytes = new byte[35 + path.Length + (trailer ? 12 : 0)];
         var span = bytes.AsSpan();
         BinaryPrimitives.WriteUInt32LittleEndian(span, displayId);
         BinaryPrimitives.WriteInt32LittleEndian(span[4..], x);
@@ -124,6 +130,13 @@ public static class ScksnapProtocol
         BinaryPrimitives.WriteUInt32LittleEndian(span[29..], audioBitsPerSecond);
         BinaryPrimitives.WriteUInt16LittleEndian(span[33..], (ushort)path.Length);
         path.CopyTo(span[35..]);
+        if (trailer)
+        {
+            int at = 35 + path.Length;
+            BinaryPrimitives.WriteUInt32LittleEndian(span[at..], keyframeFrames);
+            BinaryPrimitives.WriteUInt32LittleEndian(span[(at + 4)..], (uint)outputWidth);
+            BinaryPrimitives.WriteUInt32LittleEndian(span[(at + 8)..], (uint)outputHeight);
+        }
         return bytes;
     }
 

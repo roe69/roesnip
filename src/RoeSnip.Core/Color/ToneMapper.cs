@@ -189,7 +189,7 @@ public static class ToneMapper
     /// failure mode this app exists to prevent. Both are sanitized here regardless of what
     /// SettingsWindow already validates, since ToneMapOptions can also be constructed directly
     /// (tests, future callers) without going through that UI.</summary>
-    private static (double Knee, double Peak, bool PassThroughWholeFrame) ComputeCurveParams(
+    public static (double Knee, double Peak, bool PassThroughWholeFrame) ComputeCurveParams(
         float globalMax, ToneMapOptions opts, MonitorInfo monitor)
     {
         double m0 = globalMax;

@@ -35,7 +35,7 @@ public static class RecordingSizeEstimator
     /// app's Mp4Encoder.Create's MFSetAttributeRatio call), so the ceiling here is simply a sane
     /// upper bound for screen-recording content, not a hard format limit the way GIF's 50fps is.</summary>
     public const int Mp4MinFps = 5;
-    public const int Mp4MaxFps = 60;
+    public const int Mp4MaxFps = 120;
 
     public const int GifDefaultFps = 25;
     public const int Mp4DefaultFps = 30;
@@ -67,6 +67,20 @@ public static class RecordingSizeEstimator
         long videoBitrate = Mp4BitrateEstimator.ComputeBitrate(width, height, fps, preset);
         double videoBytesPerSecond = videoBitrate / 8.0;
         return videoBytesPerSecond + (audioEnabled ? Mp4BitrateEstimator.AudioAacBytesPerSecond : 0);
+    }
+
+    /// <summary>Bytes/second of an MP4 take under the Settings options: the output scale shrinks the
+    /// frame, a Bitrate mode is the chosen rate (plus the chosen audio rate), and Auto /
+    /// ConstantQuality keep the size tier's estimate (the real constant-quality size depends on the
+    /// content, so the chrome labels it "~").</summary>
+    public static double Mp4BytesPerSecond(int width, int height, int fps, GifSizePreset preset, bool audioEnabled, RecordingOptions options)
+    {
+        var (w, h) = options.ScaledSize(width, height);
+        if (options.RateControl == Mp4RateControl.Bitrate)
+        {
+            return options.BitrateKbps * 1000.0 / 8.0 + (audioEnabled ? options.AudioBitrateKbps * 1000.0 / 8.0 : 0);
+        }
+        return Mp4BytesPerSecond(w, h, fps, preset, audioEnabled);
     }
 
     /// <summary>Quality-tier multiplier on the per-pixel-per-frame constant below, one per

@@ -10,6 +10,8 @@ using RoeSnip.Core.Sharing;
 using RoeSnip.Core.Updates;
 using RoeSnip.Interop;
 using KeyEventArgs = System.Windows.Input.KeyEventArgs;
+using ComboBox = System.Windows.Controls.ComboBox;
+using ComboBoxItem = System.Windows.Controls.ComboBoxItem;
 
 namespace RoeSnip.App;
 
@@ -105,6 +107,95 @@ public partial class SettingsWindow : Window
         Closed += (_, _) => _resumeGlobalHotkey();
     }
 
+    // ---------- Recording section (RoeSnip.Core.Recording.RecordingOptions) ----------
+
+    /// <summary>Scrolls the Recording section into view (the recording panel's "More options").</summary>
+    public void ShowRecordingSection() =>
+        Dispatcher.BeginInvoke(new Action(() => RecordingHeader.BringIntoView()),
+            System.Windows.Threading.DispatcherPriority.Loaded);
+
+    private static void SelectTag(ComboBox combo, string tag, string label)
+    {
+        foreach (ComboBoxItem item in combo.Items)
+        {
+            if ((string)item.Tag == tag)
+            {
+                combo.SelectedItem = item;
+                return;
+            }
+        }
+        // A hand-edited value outside the list stays selectable (and is saved back unchanged).
+        var extra = new ComboBoxItem { Tag = tag, Content = label };
+        combo.Items.Add(extra);
+        combo.SelectedItem = extra;
+    }
+
+    private static string Tag(ComboBox combo, string fallback) =>
+        (combo.SelectedItem as ComboBoxItem)?.Tag as string ?? fallback;
+
+    private static int TagInt(ComboBox combo, int fallback) =>
+        int.TryParse(Tag(combo, ""), NumberStyles.Integer, CultureInfo.InvariantCulture, out int v) ? v : fallback;
+
+    private void LoadRecordingSection(RoeSnipSettings s)
+    {
+        var o = RoeSnip.Core.Recording.RecordingOptions.FromSettings(s);
+        SelectTag(RecRateControlCombo, o.RateControl.ToString(), o.RateControl.ToString());
+        RecQualitySlider.Value = o.Quality;
+        RecBitrateBox.Text = (o.BitrateKbps / 1000.0).ToString("0.##", CultureInfo.InvariantCulture);
+        SelectTag(RecEncoderCombo, o.Encoder.ToString(), o.Encoder.ToString());
+        RecKeyframeBox.Text = o.KeyframeSeconds.ToString("0.##", CultureInfo.InvariantCulture);
+        SelectTag(RecAudioCombo, o.AudioBitrateKbps.ToString(CultureInfo.InvariantCulture), $"{o.AudioBitrateKbps} kbps");
+        SelectTag(RecScaleCombo, o.ScalePercent.ToString(CultureInfo.InvariantCulture), $"{o.ScalePercent}%");
+        RecShowCursorCheck.IsChecked = o.ShowCursor;
+        SelectTag(RecCountdownCombo, o.CountdownSeconds.ToString(CultureInfo.InvariantCulture), $"{o.CountdownSeconds} s");
+        SelectTag(RecMaxDurationCombo, o.MaxDurationSeconds.ToString(CultureInfo.InvariantCulture), $"{o.MaxDurationSeconds} s");
+        SelectTag(RecGifColorsCombo, o.GifColors.ToString(CultureInfo.InvariantCulture), o.GifColors.ToString(CultureInfo.InvariantCulture));
+        SelectTag(RecGifDitherCombo, o.GifDither?.ToString() ?? "Auto", o.GifDither?.ToString() ?? "Auto");
+        RecGifStrengthSlider.Value = o.GifDitherStrength;
+        SelectTag(RecGifLoopCombo, o.GifLoopCount.ToString(CultureInfo.InvariantCulture), $"Repeat {o.GifLoopCount} times");
+        UpdateRecordingEnabledState();
+    }
+
+    private RoeSnipSettings ApplyRecordingFields(RoeSnipSettings s)
+    {
+        double bitrateMbps = double.TryParse(RecBitrateBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double b)
+            ? b : s.RecBitrateKbps / 1000.0;
+        double keyframe = double.TryParse(RecKeyframeBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double k)
+            ? k : s.RecKeyframeSeconds;
+        return s with
+        {
+            RecRateControl = Tag(RecRateControlCombo, s.RecRateControl),
+            RecQuality = (int)RecQualitySlider.Value,
+            RecBitrateKbps = (int)Math.Round(bitrateMbps * 1000),
+            RecEncoder = Tag(RecEncoderCombo, s.RecEncoder),
+            RecKeyframeSeconds = keyframe,
+            RecAudioBitrateKbps = TagInt(RecAudioCombo, s.RecAudioBitrateKbps),
+            RecScalePercent = TagInt(RecScaleCombo, s.RecScalePercent),
+            RecShowCursor = RecShowCursorCheck.IsChecked != false,
+            RecCountdownSeconds = TagInt(RecCountdownCombo, s.RecCountdownSeconds),
+            RecMaxDurationSeconds = TagInt(RecMaxDurationCombo, s.RecMaxDurationSeconds),
+            RecGifColors = TagInt(RecGifColorsCombo, s.RecGifColors),
+            RecGifDither = Tag(RecGifDitherCombo, s.RecGifDither),
+            RecGifDitherStrength = (int)RecGifStrengthSlider.Value,
+            RecGifLoopCount = TagInt(RecGifLoopCombo, s.RecGifLoopCount),
+        };
+    }
+
+    private void UpdateRecordingEnabledState()
+    {
+        string mode = Tag(RecRateControlCombo, "Auto");
+        RecQualitySlider.IsEnabled = mode == "ConstantQuality";
+        RecBitrateBox.IsEnabled = mode == "Bitrate";
+    }
+
+    private void RecRateControlCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateRecordingEnabledState();
+
+    private void RecQualitySlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e) =>
+        RecQualityValue.Text = ((int)e.NewValue).ToString(CultureInfo.InvariantCulture);
+
+    private void RecGifStrengthSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e) =>
+        RecGifStrengthValue.Text = ((int)e.NewValue) + "%";
+
     private void LoadFromSettings()
     {
         HotkeyDisplay.Text = DescribeHotkey(_pendingModifiers, _pendingVirtualKey);
@@ -116,6 +207,7 @@ public partial class SettingsWindow : Window
         ColorPickerCheckBox.IsChecked = _original.ColorPickerEnabled;
         KneeOverrideBox.Text = _original.ToneMapKneeOverride?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
         PeakOverrideBox.Text = _original.ToneMapPeakOverride?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
+        LoadRecordingSection(SettingsStore.Load()); // fresh: the recording panel / automation may have changed them
 
         bool elevatedTaskInstalled;
         try
@@ -784,6 +876,7 @@ public partial class SettingsWindow : Window
             UpdateCheckFrequency = (UpdateFrequencyCombo.SelectedItem as UpdateFrequencyComboItem)?.Tag
                 ?? _current.UpdateCheckFrequency,
         };
+        updated = ApplyRecordingFields(updated);
 
         // Bug 4: make sure Browse/first-save never hit a missing folder. Non-fatal - save-time
         // paths (OverlayController, RecordingController, Program's BuildOutputPath) already create

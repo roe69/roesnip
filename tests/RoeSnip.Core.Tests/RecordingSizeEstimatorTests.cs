@@ -166,7 +166,7 @@ public class RecordingSizeEstimatorTests
     public void Mp4FpsRange_MatchesDocumentedBounds()
     {
         Assert.Equal(5, RecordingSizeEstimator.Mp4MinFps);
-        Assert.Equal(60, RecordingSizeEstimator.Mp4MaxFps);
+        Assert.Equal(120, RecordingSizeEstimator.Mp4MaxFps);
     }
 
     [Fact]
@@ -202,8 +202,9 @@ public class RecordingSizeEstimatorTests
     [InlineData(45, 45)]
     [InlineData(0, 5)]
     [InlineData(4, 5)]
-    [InlineData(61, 60)]
-    [InlineData(999, 60)]
+    [InlineData(61, 61)]
+    [InlineData(121, 120)]
+    [InlineData(999, 120)]
     public void ClampFps_Mp4_ClampsIntoRange(int requested, int expected)
     {
         Assert.Equal(expected, RecordingSizeEstimator.ClampFps(requested, RecordingSizeEstimator.Mp4MinFps, RecordingSizeEstimator.Mp4MaxFps));

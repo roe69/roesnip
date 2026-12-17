@@ -89,6 +89,9 @@ public sealed class RecordingChrome : Window
     private readonly DispatcherTimer _fpsDebounceTimer;
     private int _lastPersistedFps;
     private readonly TextBlock _estimateText;
+    private readonly Button _moreOptionsButton;
+    private RecordingOptions _recOptions = RecordingOptions.Default;
+    private int? _countdownLeft; // pre-take countdown showing in the clock
     private GifSizePreset _sizePreset;
     private int _fps;
     private readonly Button _restartButton;
@@ -144,6 +147,8 @@ public sealed class RecordingChrome : Window
     /// <summary>"Show in folder" on the prompt after a take's upload failed.</summary>
     public event Action? ShowInFolderRequested;
     public event Action? CancelRequested;
+    /// <summary>Setup only: the "More options" button; the owner opens Settings at its Recording section.</summary>
+    public event Action? MoreOptionsRequested;
     public event Action<bool>? MicToggled;
     public event Action<bool>? SystemAudioToggled;
     public event Action<GifSizePreset>? SizePresetChanged;
@@ -349,6 +354,14 @@ public sealed class RecordingChrome : Window
         _normalPanel.Children.Add(_fpsHeader);
         _normalPanel.Children.Add(_fpsRow);
         _normalPanel.Children.Add(_estimateText);
+        _moreOptionsButton = BuildButton("More options...", isDanger: false);
+        _moreOptionsButton.HorizontalAlignment = HorizontalAlignment.Left;
+        _moreOptionsButton.Margin = new Thickness(0, 6, 0, 0);
+        ToolTip.SetTip(_moreOptionsButton, "Open Settings at the Recording options");
+        _moreOptionsButton.Click += (_, _) => MoreOptionsRequested?.Invoke();
+        _normalPanel.Children.Add(_moreOptionsButton);
+        RefreshRecordingOptions();
+        PointerEntered += (_, _) => { RefreshRecordingOptions(); UpdateEstimate(); }; // back from Settings
         _normalPanel.Children.Add(actionRow);
 
         var confirmText = new TextBlock
@@ -687,12 +700,13 @@ public sealed class RecordingChrome : Window
         if (_format == RecordingFormat.Mp4)
         {
             bool audioEnabled = _micToggle.IsChecked == true || _systemAudioToggle.IsChecked == true;
-            double bytesPerSecond = RecordingSizeEstimator.Mp4BytesPerSecond(width, height, _fps, _sizePreset, audioEnabled);
+            double bytesPerSecond = RecordingSizeEstimator.Mp4BytesPerSecond(width, height, _fps, _sizePreset, audioEnabled, _recOptions);
             _estimateText.Text = RecordingSizeEstimator.FormatEstimate(bytesPerSecond);
         }
         else
         {
-            double bytesPerSecond = RecordingSizeEstimator.GifTypicalBytesPerSecond(width, height, _fps, _sizePreset);
+            var (sw, sh) = _recOptions.ScaledSize(width, height);
+            double bytesPerSecond = RecordingSizeEstimator.GifTypicalBytesPerSecond(sw, sh, _fps, _sizePreset);
             _estimateText.Text = RecordingSizeEstimator.FormatEstimate(bytesPerSecond) + " (varies with motion)";
         }
     }
@@ -915,6 +929,12 @@ public sealed class RecordingChrome : Window
 
     private void OnChromeKeyDown(object? sender, KeyEventArgs e)
     {
+        if (e.Key == Key.Escape && _countdownLeft is not null)
+        {
+            e.Handled = true;
+            CancelRequested?.Invoke(); // the orchestrator aborts the countdown first
+            return;
+        }
         if (OperatingSystem.IsWindows() || e.Key != Key.C)
         {
             return;
@@ -1013,6 +1033,7 @@ public sealed class RecordingChrome : Window
         _fpsHeader.IsVisible = configurable;
         _fpsRow.IsVisible = configurable;
         _estimateText.IsVisible = configurable;
+        _moreOptionsButton.IsVisible = configurable;
 
         _restartButton.IsVisible = _state != ChromeState.Setup;
         // Every action below is HIDDEN, not just disabled, in the states it does not apply to (1:1
@@ -1042,8 +1063,36 @@ public sealed class RecordingChrome : Window
         _redDot.StrokeThickness = paused ? 1.5 : 0;
     }
 
+    /// <summary>Re-reads Settings > Recording for the estimate (they change in another window).</summary>
+    private void RefreshRecordingOptions()
+    {
+        try { _recOptions = RecordingOptions.FromSettings(RoeSnip.Core.Settings.SettingsStore.Load()); }
+        catch { /* keep the last options */ }
+    }
+
+    /// <summary>Setup-phase countdown: shows the seconds left in the clock and holds Start; null
+    /// ends it (aborted or finished).</summary>
+    public void ShowCountdown(int? secondsLeft)
+    {
+        _countdownLeft = secondsLeft;
+        if (secondsLeft is { } n)
+        {
+            _elapsedText.Text = n.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            _startStopButton.IsEnabled = false;
+        }
+        else
+        {
+            _elapsedText.Text = "00:00";
+            _startStopButton.IsEnabled = _state != ChromeState.Reviewing;
+        }
+    }
+
     public void SetElapsed(TimeSpan elapsed, TimeSpan? cap)
     {
+        if (_countdownLeft is not null)
+        {
+            return; // the HUD tick must not overwrite the countdown
+        }
         string text = $"{(int)elapsed.TotalMinutes:00}:{elapsed.Seconds:00}";
         if (cap is { } capValue)
         {

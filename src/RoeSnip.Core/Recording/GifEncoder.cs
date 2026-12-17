@@ -53,6 +53,13 @@ namespace RoeSnip.Core.Recording;
 /// and no diffing at all (tests use it as an always-full-frame comparison baseline); do not interleave
 /// the two overloads on one instance.
 ///
+/// Optional quality levers (<see cref="GifEncoderOptions"/>): <c>StablePalette</c> seeds each new palette
+/// from the previous one (<see cref="GifPaletteSeeder"/>); <c>DitherMode</c> picks Bayer or serpentine
+/// error diffusion (<see cref="GifDelta"/>); <c>LoopCount</c> goes into the NETSCAPE2.0 block (0 keeps the
+/// historical bytes). The baseline deliberately stays SOURCE values: with diffusion the displayed colour
+/// differs from the source by more than the tolerance, so a displayed-colour baseline would repaint
+/// static dithered areas every frame.
+///
 /// RATE CONTROL LIVES AT CAPTURE CADENCE, NOT HERE (quality/framerate decoupling workstream): this
 /// class used to also shape emit rate itself - a candidate frame whose changed bbox covered a large
 /// enough fraction of the canvas was held back behind a minimum delay floor, so a GIF's effective
@@ -104,6 +111,8 @@ public sealed class GifEncoder : IDisposable
     private readonly GifOctreeQuantizer _quantizer = new();
     private readonly GifNearestColorLut _lut = new();
     private readonly GifLzwEncoder _lzw = new();
+    private readonly GifPaletteSeeder? _seeder;           // only with StablePalette
+    private readonly GifDiffusionBuffers? _diffusion;      // only with an error-diffusion dither mode
 
     private int _paletteColorCount;
     private bool _hasFirstFrame;
@@ -128,6 +137,14 @@ public sealed class GifEncoder : IDisposable
         _boxIndexScratch = new byte[canvasPixels];
         _paintedPixelScratch = new byte[canvasPixels * 4];
         _paletteBgr = new byte[options.MaxPaletteColors * 3];
+        if (options.StablePalette)
+        {
+            _seeder = new GifPaletteSeeder();
+        }
+        if (options.UsesDiffusion)
+        {
+            _diffusion = new GifDiffusionBuffers(width);
+        }
     }
 
     /// <summary>Opens <paramref name="tempFilePath"/> and writes everything that comes before the
@@ -140,6 +157,7 @@ public sealed class GifEncoder : IDisposable
         {
             timestampTicksPerSecond = System.Diagnostics.Stopwatch.Frequency;
         }
+        options ??= new GifEncoderOptions();
         var stream = new FileStream(tempFilePath, FileMode.Create, FileAccess.Write, FileShare.None);
 
         byte[] header =
@@ -157,12 +175,13 @@ public sealed class GifEncoder : IDisposable
         {
             0x21, 0xFF, 0x0B,
             (byte)'N', (byte)'E', (byte)'T', (byte)'S', (byte)'C', (byte)'A', (byte)'P', (byte)'E', (byte)'2', (byte)'.', (byte)'0',
-            0x03, 0x01, 0x00, 0x00, // sub-block: loop count LE16 = 0 => infinite
+            0x03, 0x01,
+            (byte)(options.LoopCount & 0xFF), (byte)(options.LoopCount >> 8), // loop count LE16, 0 => infinite
             0x00,                   // block terminator
         };
         stream.Write(netscape, 0, netscape.Length);
 
-        return new GifEncoder(stream, width, height, timestampTicksPerSecond, options ?? new GifEncoderOptions());
+        return new GifEncoder(stream, width, height, timestampTicksPerSecond, options);
     }
 
     /// <summary>Encoder thread only - the recording path. The first call establishes the baseline as
@@ -319,9 +338,19 @@ public sealed class GifEncoder : IDisposable
         }
         if (!paletteReused)
         {
-            _paletteColorCount = paintedCount > 0
-                ? _quantizer.BuildPalette(paintedPixels, _options.MaxPaletteColors, _paletteBgr)
-                : 1;
+            int seeded = -1;
+            if (_seeder != null && paintedCount > 0 && _paletteColorCount > 1)
+            {
+                // Stable palette: carry the previous entries over (see GifPaletteSeeder). Tolerance
+                // floor of 6 because bucket means are never exact, so 0 could never be "covered".
+                seeded = _seeder.Seed(paintedPixels, _paletteBgr, _paletteColorCount, _options.MaxPaletteColors,
+                    Math.Max((int)_options.PaletteReuseErrorThreshold, 6));
+            }
+            _paletteColorCount = seeded > 0
+                ? seeded
+                : paintedCount > 0
+                    ? _quantizer.BuildPalette(paintedPixels, _options.MaxPaletteColors, _paletteBgr)
+                    : 1;
             _lut.Rebuild(_paletteBgr, _paletteColorCount);
         }
         if (GifEncoderStageTimings.Enabled)
@@ -339,7 +368,7 @@ public sealed class GifEncoder : IDisposable
         GifDelta.ClassifyAndPaint(
             currentPixels, _lastPaintedPixelsBgra, _indexScratch, _width, box,
             _lut, _paletteBgr, transparentIndex, allowTransparency, _options.ChannelTolerance, _options.DitherErrorFloor,
-            _options.LossyRunThresholdSq);
+            _options.LossyRunThresholdSq, _options.DitherMode, _options.DitherStrength, _diffusion);
         if (GifEncoderStageTimings.Enabled)
         {
             GifEncoderStageTimings.ClassifyAndPaintTicks += Stopwatch.GetTimestamp() - classifyT0;

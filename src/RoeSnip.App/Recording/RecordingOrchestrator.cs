@@ -100,7 +100,7 @@ public sealed class RecordingOrchestrator
             settings.RecordMicrophone && micSupported, settings.RecordSystemAudio && systemAudioSupported,
             micSupported, systemAudioSupported, preset, clampedFps);
 
-        _chrome.StartRequested += () => CaptureWithChromeAway(_session.BeginCapture);
+        _chrome.StartRequested += StartTake;
         _chrome.StopRequested += () => _session.StopCaptureToReview();
         _chrome.PauseRequested += () => _session.Pause();
         _chrome.ResumeRequested += () =>
@@ -125,7 +125,12 @@ public sealed class RecordingOrchestrator
         _chrome.SaveAgainRequested += () => SaveFinishedTakeCopy();
         _chrome.RetryUploadRequested += () => RetryTakeUpload();
         _chrome.ShowInFolderRequested += () => ShowFinishedTakeInFolder();
-        _chrome.CancelRequested += () => _session.CancelAndDiscard();
+        _chrome.CancelRequested += () =>
+        {
+            if (!_session.AbortCountdown()) _session.CancelAndDiscard(); // Cancel / Escape ends a countdown first
+        };
+        _chrome.MoreOptionsRequested += () => TrayApp.OpenRecordingSettings?.Invoke();
+        _session.CountdownChanged += _chrome.ShowCountdown;
         _chrome.MicToggled += on => _session.SetAudioToggle(on, null);
         _chrome.SystemAudioToggled += on => _session.SetAudioToggle(null, on);
         _chrome.SizePresetChanged += preset2 => _session.SetSizePreset(preset2);
@@ -157,7 +162,17 @@ public sealed class RecordingOrchestrator
         };
 
         _elapsedTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
-        _elapsedTimer.Tick += (_, _) => _chrome.SetElapsed(_session.Elapsed, cap: null);
+        _elapsedTimer.Tick += (_, _) =>
+        {
+            var cap = _session.MaxDuration;
+            var elapsed = _session.Elapsed;
+            _chrome.SetElapsed(elapsed, cap);
+            if (cap is { } limit && _session.IsCapturing && elapsed >= limit)
+            {
+                FileLog.Write($"RoeSnip: recording reached the {limit.TotalSeconds:0}s limit; stopping");
+                _session.StopCaptureToReview(); // Settings: Stop after
+            }
+        };
         _elapsedTimer.Start();
 
         _chrome.Show();
@@ -668,11 +683,20 @@ public sealed class RecordingOrchestrator
         DispatcherTimer.RunOnce(begin, TimeSpan.FromMilliseconds(100)); // let the small button paint first
     }
 
+    /// <summary>Start button / key: the Settings countdown first (if any), then the take.</summary>
+    private void StartTake()
+    {
+        if (!_session.BeginCountdownIfNeeded(() => CaptureWithChromeAway(_session.BeginCapture)))
+        {
+            CaptureWithChromeAway(_session.BeginCapture);
+        }
+    }
+
     private void AdvanceOnPrtScr()
     {
         if (_session.IsSetup)
         {
-            CaptureWithChromeAway(_session.BeginCapture);
+            StartTake();
         }
         else if (_session.IsCapturing)
         {

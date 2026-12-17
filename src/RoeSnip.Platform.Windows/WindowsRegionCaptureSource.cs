@@ -85,6 +85,9 @@ public sealed class WindowsRegionCaptureSource : IRegionCaptureSource
     /// work, and nothing enters <see cref="Frames"/> during a pause.</summary>
     public bool Paused { get; set; }
 
+    private volatile bool _showCursor = true;
+    public void SetShowCursor(bool show) => _showCursor = show;
+
     public event Action<Exception>? Faulted;
 
     public WindowsRegionCaptureSource(MonitorInfo monitor, RectPhysical selectionPx, int targetFps)
@@ -131,7 +134,7 @@ public sealed class WindowsRegionCaptureSource : IRegionCaptureSource
         _framePool = Direct3D11CaptureFramePool.CreateFreeThreaded(
             _resources.WinrtDevice, pixelFormat, 2 /* double-buffer, unlike WgcCapturer's single-shot 1 */, _resources.Item.Size);
         _session = _framePool.CreateCaptureSession(_resources.Item);
-        _session.IsCursorCaptureEnabled = true; // the recording should show the cursor
+        _session.IsCursorCaptureEnabled = _showCursor; // SetShowCursor; default shows it
         try { _session.IsBorderRequired = false; }
         catch { /* property may not exist on older Windows builds, or capability denied - accepted, same as WgcCapturer. */ }
         _framePool.FrameArrived += OnFrameArrived;

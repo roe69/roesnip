@@ -38,9 +38,11 @@ internal sealed class RegionRecorder : IDisposable
         remove => _source.Faulted -= value;
     }
 
-    public RegionRecorder(MonitorInfo monitor, RectPhysical selectionPx, int targetFps)
+    public RegionRecorder(MonitorInfo monitor, RectPhysical selectionPx, int targetFps,
+        RoeSnip.Core.Color.ToneMapOptions toneMap)
     {
         _source = RegionCaptureSourceRegistry.Create(monitor, selectionPx, targetFps);
+        _source.SetToneMap(toneMap);
     }
 
     public ChannelReader<RegionCaptureFrame> Frames => _source.Frames;
@@ -48,6 +50,9 @@ internal sealed class RegionRecorder : IDisposable
     /// <summary>Slides the crop origin while recording (the user dragged the region) - only the
     /// position changes, never width/height. Lock-free; safe to call from the UI thread mid-drag.</summary>
     public void SetOrigin(int left, int top) => _source.SetOrigin(left, top);
+
+    /// <summary>See <see cref="IRegionCaptureSource.SetShowCursor"/>; call before <see cref="Start"/>.</summary>
+    public void SetShowCursor(bool show) => _source.SetShowCursor(show);
 
     public void Start() => _source.Start();
 

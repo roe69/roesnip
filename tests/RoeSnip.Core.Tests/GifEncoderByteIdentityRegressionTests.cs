@@ -69,7 +69,14 @@ public class GifEncoderByteIdentityRegressionTests
 
     private static string EncodeAndHash(string name, GifSizePreset preset, int fps, int frameCount)
     {
-        var options = GifSizePresets.ForPreset(preset);
+        // Legacy pipeline (Bayer dither, fresh octree palettes): the hashes below lock the SIMD LUT's
+        // output, which the newer Max/Quality defaults (diffusion, seeded palettes) no longer exercise.
+        var options = GifSizePresets.ForPreset(preset) with
+        {
+            DitherMode = GifDitherMode.Ordered,
+            DitherStrength = 1.0,
+            StablePalette = false,
+        };
         long frameIntervalTicks = TicksPerSecond / fps;
         string path = TempGifPath(name);
         try

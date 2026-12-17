@@ -36,4 +36,12 @@ internal interface IScreenCastStream : IDisposable
     /// <paramref name="presentedNs"/> is the copied content's own <see cref="PresentedNs"/> (0 = unknown).</summary>
     bool TryCopy(int srcLeft, int srcTop, int outWidth, int outHeight,
         int monitorWidth, int monitorHeight, byte[] dest, out long sequence, out long presentedNs, out string? sizeNote);
+
+    /// <summary>The recording copy: like <see cref="TryCopy"/>, but an HDR stream tone-maps with the
+    /// take's fixed <paramref name="toneMap"/> (on the GPU when it can). SDR streams ignore it.</summary>
+    bool TryCopyRecording(int srcLeft, int srcTop, int outWidth, int outHeight,
+        int monitorWidth, int monitorHeight, RoeSnip.Core.Color.ToneMapOptions toneMap, byte[] dest,
+        out long sequence, out long presentedNs, out string? sizeNote)
+        => TryCopy(srcLeft, srcTop, outWidth, outHeight, monitorWidth, monitorHeight, dest,
+            out sequence, out presentedNs, out sizeNote);
 }

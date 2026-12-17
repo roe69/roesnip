@@ -2221,3 +2221,13 @@ because a correct implementation needs live hardware this repo cannot exercise.
   at the display scale, sent only when its hash changes; the snapshot streams stay cursor-free for
   stills. Not run on a Mac: whether `currentSystem` returns other apps' cursors (I-beam, resize)
   without extra permission is unverified.
+- [ ] 45-recording-options (code landed, not built or run on any OS): Settings has a flat Recording
+  section (MP4 quality mode / quality / bitrate, encoder, keyframe, audio bitrate; output scale, countdown,
+  stop-after, mouse pointer; GIF colours, dither + strength, loop), the recording panel has a "More
+  options..." button that opens it, the MP4 fps ceiling is 120 (GIF stays 50), and the size estimate
+  follows Bitrate mode and the output scale. Same in the WPF app and the Avalonia app (Windows, Linux,
+  macOS). Options are read fresh at each take: output scale area-averages the frames before either
+  encoder (macOS MP4: the helper scales), the countdown shows 3-2-1 in the panel clock (Cancel / Escape
+  aborts it), stop-after soft-stops to review, the pointer switch is WGC / compositor / helper
+  per source. GIF loop is the NETSCAPE repeat count: "Forever" is 0, "Repeat once" plays the clip twice.
+  Automation: `state.recording` and `recopts` (docs/testing.md).

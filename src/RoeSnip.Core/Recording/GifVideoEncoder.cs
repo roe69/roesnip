@@ -37,10 +37,12 @@ public sealed class GifVideoEncoder : IVideoEncoder
     /// has always had; this adapter does no scaling of its own.</summary>
     public static GifVideoEncoder Create(
         string tempFilePath, int width, int height, int fps, bool withAudio, GifSizePreset preset)
-    {
-        var options = GifSizePresets.ForPreset(preset);
-        return new GifVideoEncoder(GifEncoder.Create(tempFilePath, width, height, Timestamp100NsTicksPerSecond, options));
-    }
+        => Create(tempFilePath, width, height, GifSizePresets.ForPreset(preset));
+
+    /// <summary>The take's encoder options (size tier plus Settings' colours/dither/loop, see
+    /// <see cref="RecordingOptions.ApplyToGif"/>).</summary>
+    public static GifVideoEncoder Create(string tempFilePath, int width, int height, GifEncoderOptions options)
+        => new GifVideoEncoder(GifEncoder.Create(tempFilePath, width, height, Timestamp100NsTicksPerSecond, options));
 
     public bool HasAudio => false;
 

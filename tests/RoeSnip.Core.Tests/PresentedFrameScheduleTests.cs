@@ -30,7 +30,8 @@ public class PresentedFrameScheduleTests
         /// per thousand, scattered).</summary>
         public static bool Dropped(long i, int permille) => i * 2654435761L % 1000 < permille;
 
-        public Source(double hz, int durationMs, int dropPermille = 0, int seed = 1, double stopAfterMs = double.MaxValue)
+        public Source(double hz, int durationMs, int dropPermille = 0, int seed = 1, double stopAfterMs = double.MaxValue,
+            double jitterMs = 1, double holeFromMs = double.MaxValue, double holeToMs = double.MaxValue)
         {
             Period = Ns / hz;
             var rng = new Random(seed);
@@ -38,7 +39,8 @@ public class PresentedFrameScheduleTests
             {
                 if (i * Period > stopAfterMs * Ms) break;
                 if (Dropped(i, dropPermille)) continue;
-                long pts = (long)Math.Round(i * Period + (rng.NextDouble() * 2 - 1) * Ms);
+                if (i * Period >= holeFromMs * Ms && i * Period < holeToMs * Ms) continue;
+                long pts = (long)Math.Round(i * Period + (rng.NextDouble() * 2 - 1) * jitterMs * Ms);
                 long arrival = pts + Ms + (long)(rng.NextDouble() * 2 * Ms);
                 if (Arrival.Count > 0) arrival = Math.Max(arrival, Arrival[^1]);
                 Index.Add(i);
@@ -102,28 +104,105 @@ public class PresentedFrameScheduleTests
     [InlineData(180.0, 60, 3)]
     public void SteadySource_LocksToEveryNthFrame_WithExactStamps(double hz, int fps, int n)
     {
-        var src = new Source(hz, 4000, dropPermille: 25);
+        var src = new Source(hz, 4000, dropPermille: 25, jitterMs: 0.2);
         var s = new PresentedFrameSchedule(fps, Ns);
         var frames = RunEventDriven(src, ref s);
 
         Assert.Equal(n, s.LockN);
         Assert.InRange(s.SourceIntervalTicks, (long)(src.Period - Ms), (long)(src.Period + Ms));
-        // Stamp minus pts never changes: every interval is exactly the time the content was on screen.
-        for (int k = 1; k < frames.Count; k++)
-        {
-            Assert.Equal(frames[0].Stamp - frames[0].Pts, frames[k].Stamp - frames[k].Pts);
-        }
-        // After the warm-up the content advances N frames per emitted frame; more only where the
-        // Nth source frame was never presented.
-        for (int k = 20; k < frames.Count; k++)
+        // After the warm-up the stamps sit on one fixed grid (whole multiples of its step) and the
+        // content advances N frames per emitted frame, one more or less where a frame was never
+        // presented (it is taken a beat late and the next one is on time again).
+        AssertOnGrid(frames, 40, n * src.Period);
+        for (int k = 40; k < frames.Count; k++)
         {
             long step = frames[k].Index - frames[k - 1].Index;
-            if (step != n)
+            Assert.True(Math.Abs(step - n) <= 1 || n == 1, $"step {step} after frame {frames[k - 1].Index}");
+        }
+    }
+
+    /// <summary>From emitted frame <paramref name="from"/> on, the median stamp gap is within 1% of
+    /// <paramref name="expectedStep"/> ns and every gap is a whole multiple of it within 2% (the stamps
+    /// slew after the source phase by at most 1/256 step per frame). Returns the median gap.</summary>
+    private static long AssertOnGrid(List<Emitted> frames, int from, double expectedStep)
+    {
+        var gaps = new List<long>();
+        for (int k = from; k < frames.Count; k++) gaps.Add(frames[k].Stamp - frames[k - 1].Stamp);
+        var sorted = new List<long>(gaps);
+        sorted.Sort();
+        long step = sorted[sorted.Count / 2];
+        Assert.InRange((double)step, expectedStep * 0.99, expectedStep * 1.01);
+        foreach (long gap in gaps)
+        {
+            long m = Math.Max(1, (long)Math.Round(gap / (double)step));
+            Assert.True(Math.Abs(gap - m * step) <= m * step * 0.02, $"gap {gap} is not a multiple of the grid step {step}");
+        }
+        return step;
+    }
+
+    /// <summary>180 Hz monitor, mutter's limiter drops 20% of the buffers (never two in a row), 60 fps
+    /// MP4: every output is 3 source frames after the last (2 or 4 around a missing one), the average
+    /// is exactly 3 and the stamps are exactly one 60 fps interval apart.</summary>
+    [Fact]
+    public void Source180With20PercentDrops_At60_IsAConstantRateGrid()
+    {
+        var src = new Source(180.0, 5000, dropPermille: 200, jitterMs: 0.2, seed: 3);
+        var s = new PresentedFrameSchedule(60, Ns);
+        var frames = RunEventDriven(src, ref s);
+        Assert.Equal(3, s.LockN);
+        Assert.True(s.Pacing.GridPicks > 100);
+        const int from = 60;
+        for (int k = from; k < frames.Count; k++)
+        {
+            Assert.InRange(frames[k].Index - frames[k - 1].Index, 2, 4);
+            Assert.Equal(Ns / 60, frames[k].Stamp - frames[k - 1].Stamp);
+        }
+        long shown = frames[^1].Index - frames[from - 1].Index;
+        Assert.InRange(shown, 3L * (frames.Count - from) - 1, 3L * (frames.Count - from) + 1);
+    }
+
+    /// <summary>144 Hz at 60 fps cannot reach 60: the grid is every 3rd frame (48 fps), also with drops.</summary>
+    [Fact]
+    public void Source144_At60_IsA48FpsGrid()
+    {
+        var src = new Source(144.0, 5000, dropPermille: 200, jitterMs: 0.2, seed: 4);
+        var s = new PresentedFrameSchedule(60, Ns);
+        var frames = RunEventDriven(src, ref s);
+        Assert.Equal(3, s.LockN);
+        double step = 3 * src.Period;
+        const int from = 60;
+        for (int k = from; k < frames.Count; k++)
+        {
+            Assert.InRange(frames[k].Index - frames[k - 1].Index, 2, 4);
+            // The stamps follow the source phase in small steps (step/8 at most), never a beat.
+            Assert.InRange((double)(frames[k].Stamp - frames[k - 1].Stamp), step * 0.8, step * 1.2);
+        }
+        double mean = (frames[^1].Stamp - frames[from - 1].Stamp) / (double)(frames.Count - from);
+        Assert.InRange(mean, step * 0.995, step * 1.005);
+    }
+
+    /// <summary>The source goes silent for 500 ms (under the 2 s that rebuilds the grid): one long
+    /// gap of whole grid steps (the previous frame stays on screen), then the same grid resumes.</summary>
+    [Fact]
+    public void SourceHole_Repeats_ThenResumesOnTheGrid()
+    {
+        var src = new Source(180.0, 4000, jitterMs: 0.2, seed: 5, holeFromMs: 1500, holeToMs: 2000);
+        var s = new PresentedFrameSchedule(60, Ns);
+        var frames = RunEventDriven(src, ref s);
+        Assert.Equal(3, s.LockN);
+        long step = Ns / 60;
+        int holes = 0;
+        for (int k = 40; k < frames.Count; k++)
+        {
+            long gap = frames[k].Stamp - frames[k - 1].Stamp;
+            Assert.True(gap % step == 0, $"gap {gap} is off the grid");
+            if (gap > 2 * step)
             {
-                Assert.True(step > n && Source.Dropped(frames[k - 1].Index + n, 25),
-                    $"step {step} from frame {frames[k - 1].Index} without a dropped frame");
+                holes++;
+                Assert.InRange(gap, 500 * Ms - step, 500 * Ms + 3 * step);
             }
         }
+        Assert.Equal(1, holes);
     }
 
     [Theory]
@@ -200,14 +279,19 @@ public class PresentedFrameScheduleTests
     public void MotionEnd_LastFrameIsTaken_AtItsOwnTime(double hz)
     {
         // Motion stops at 501 ms: the final frame is not an Nth frame and nothing newer comes. It is
-        // stamped at its own time, or half an interval after the previous frame if that is later.
-        var src = new Source(hz, 900, stopAfterMs: 501, seed: 5);
+        // taken and stamped within one step of its own time.
+        var src = new Source(hz, 900, stopAfterMs: 501, seed: 5, jitterMs: 0.2);
         var s = new PresentedFrameSchedule(50, Ns);
         var frames = RunPolled(src, ref s, 900);
         Assert.True(s.LockN > 1);
         Assert.Equal(src.Pts[^1], frames[^1].Pts);
-        long exact = frames[0].Stamp + frames[^1].Pts - frames[0].Pts;
-        Assert.Equal(Math.Max(exact, frames[^2].Stamp + 10 * Ms), frames[^1].Stamp);
+        long step = frames[^2].Stamp - frames[^3].Stamp;
+        long gap = frames[^1].Stamp - frames[^2].Stamp;
+        // On the next grid point, or (older than the last point taken) its own time at least half
+        // a target interval after the previous frame.
+        Assert.True(gap >= 10 * Ms, $"gap {gap} step {step}");
+        long exact = frames[^2].Stamp + frames[^1].Pts - frames[^2].Pts;
+        Assert.InRange(frames[^1].Stamp - exact, -step, step);
     }
 
     [Fact]
@@ -260,6 +344,8 @@ public class PresentedFrameScheduleTests
             "content 300 change(s), interval 16.67 ms, lock basis content", stats.Summary());
         stats.Source(new SourcePacing(900, 5.5556, 4, 0, 900, 5.5556, LockBasis.Stream, true));
         Assert.EndsWith("; content 900 change(s), interval 5.56 ms, lock basis stream", stats.Summary());
+        stats.Source(new SourcePacing(900, 5.5556, 3, 0, 900, 5.5556, LockBasis.Stream, true, 300, 12, 40));
+        Assert.EndsWith("lock basis stream; grid 300 picks early/late 12/40", stats.Summary());
     }
 
     // ---- Unseen frames and content cadence (the owner's 180 Hz GNOME measurements) ----
@@ -302,12 +388,12 @@ public class PresentedFrameScheduleTests
         }
         Assert.True(unseen.Count > 150);
         Assert.InRange(s.SourceIntervalTicks, (long)(period - 0.2 * Ms), (long)(period + 0.2 * Ms));
+        // On the grid: a missing 4th frame is taken one beat late, the next is on time again.
+        AssertOnGrid(frames, 30, 4 * period);
         for (int k = 30; k < frames.Count; k++)
         {
             long step = frames[k].Index - frames[k - 1].Index;
-            Assert.True(step == 4 || (step == 5 && unseen.Contains(frames[k - 1].Index + 4)),
-                $"step {step} after frame {frames[k - 1].Index}");
-            Assert.Equal(frames[k].Pts - frames[k - 1].Pts, frames[k].Stamp - frames[k - 1].Stamp);
+            Assert.InRange(step, 3, 5);
         }
     }
 
@@ -356,9 +442,18 @@ public class PresentedFrameScheduleTests
             if (frames[k].Index - frames[k - 1].Index == m) even++;
             Assert.True(frames[k].Stamp - frames[k - 1].Stamp >= Ns / fps / 2);
         }
-        // GIF: every frame two steps. MP4: a late change right after an early one is under half an
-        // interval from it and waits for the next (one frame of two steps).
-        Assert.True(fps == 50 ? even == steps : even * 100 >= steps * 95, $"{even} of {steps} frames were {m} step(s)");
+        // GIF: two steps per frame, MP4: one. 5% of the changes land a stream frame late, so up to
+        // that share of frames may take one step more or less.
+        Assert.True(even * 100 >= steps * 95, $"{even} of {steps} frames were {m} step(s)");
+        // The stamps sit on a grid of m content steps (30 fps for the GIF): every gap is about one
+        // step (the stamps follow the content phase in small shifts, never a whole beat).
+        if (fps == 50)
+        {
+            for (int k = 25; k < frames.Count; k++)
+            {
+                Assert.InRange((double)(frames[k].Stamp - frames[k - 1].Stamp), m * contentPeriod * 0.8, m * contentPeriod * 1.2);
+            }
+        }
     }
 
     /// <summary>Case C: a damage-driven stream (only the recorded app paints) at 45-60 Hz, every frame

@@ -50,6 +50,22 @@ namespace RoeSnip.Core.Recording.Gif;
 /// genuinely longer LZW runs - the real per-tier size lever this workstream adds, since sweeping
 /// ChannelTolerance/MaxPaletteColors alone (the pre-workstream tiers) was found to barely move the
 /// needle on the text/UI-dominant content this app actually records.</param>
+/// <param name="DitherMode">How a pixel whose palette error exceeds <paramref name="DitherErrorFloor"/>
+/// is dithered: None (nearest colour only), Ordered (4x4 Bayer, the historical default), or error
+/// diffusion (FloydSteinberg / SierraLite, serpentine scan). Diffusion only spreads error to pixels
+/// painted in the same frame, never into unchanged (transparent) pixels.</param>
+/// <param name="DitherStrength">0-1 scale on the dither: for Ordered the Bayer nudge, for diffusion the
+/// share of the error that is passed on. 1.0 with Ordered is the historical behaviour.</param>
+/// <param name="StablePalette">When a new palette is needed, seed it from the previous one (keep the
+/// entries still in use at the same indices, re-aim only unused entries at uncovered colours, refine
+/// with a few k-means passes) instead of a fresh octree, so unchanged colours keep their entries
+/// frame to frame (less shimmer). Falls back to the octree on the first frame or when the changed
+/// set is too large to seed cheaply. Off by default (historical bytes).</param>
+/// <param name="LoopCount">NETSCAPE2.0 loop count written as-is: 0 (default) loops forever, N is the
+/// value viewers read (some play N+1 times). 0-65535.</param>
+/// <param name="MaxWidth">Output width cap in pixels for the downscale step (0 = no cap). The effective
+/// scale is the smaller of <paramref name="RenderScale"/> and MaxWidth / source width; see
+/// <see cref="RoeSnip.Core.Recording.GifRegionDownsample.ResolveCanvas"/>.</param>
 /// <param name="RenderScale">Quality/fps expansion workstream: box-filter downsample factor applied
 /// to the captured canvas BEFORE it ever reaches the diff/palette pipeline (1.0, the default, is a
 /// no-op - every pre-workstream tier keeps its native resolution). Must be 0.25-1.0. Below 1.0, a
@@ -70,7 +86,12 @@ public sealed record GifEncoderOptions(
     byte DitherErrorFloor = 3,
     TimeSpan? KeyframeInterval = null,
     int LossyRunThresholdSq = 0,
-    double RenderScale = 1.0)
+    double RenderScale = 1.0,
+    GifDitherMode DitherMode = GifDitherMode.Ordered,
+    double DitherStrength = 1.0,
+    bool StablePalette = false,
+    int LoopCount = 0,
+    int MaxWidth = 0)
 {
     private static readonly TimeSpan DefaultKeyframeInterval = TimeSpan.FromSeconds(15);
 
@@ -96,6 +117,27 @@ public sealed record GifEncoderOptions(
         : throw new ArgumentOutOfRangeException(nameof(RenderScale), RenderScale,
             "RenderScale must be 0.25-1.0 - this option only ever shrinks the captured canvas, never enlarges it.");
 
+    /// <summary>0-1, see the parameter doc.</summary>
+    public double DitherStrength { get; init; } = DitherStrength is >= 0.0 and <= 1.0
+        ? DitherStrength
+        : throw new ArgumentOutOfRangeException(nameof(DitherStrength), DitherStrength, "DitherStrength must be 0-1.");
+
+    /// <summary>0-65535, see the parameter doc.</summary>
+    public int LoopCount { get; init; } = LoopCount is >= 0 and <= 65535
+        ? LoopCount
+        : throw new ArgumentOutOfRangeException(nameof(LoopCount), LoopCount, "LoopCount must be 0-65535.");
+
+    /// <summary>0 (no cap) or 16-65535, see the parameter doc.</summary>
+    public int MaxWidth { get; init; } = MaxWidth == 0 || MaxWidth is >= 16 and <= 65535
+        ? MaxWidth
+        : throw new ArgumentOutOfRangeException(nameof(MaxWidth), MaxWidth, "MaxWidth must be 0 or 16-65535.");
+
+    /// <summary>True for the error-diffusion dither modes.</summary>
+    public bool UsesDiffusion => DitherMode is GifDitherMode.FloydSteinberg or GifDitherMode.SierraLite;
+
     /// <summary>Resolves <see cref="KeyframeInterval"/>'s null-means-15s default.</summary>
     public TimeSpan EffectiveKeyframeInterval => KeyframeInterval ?? DefaultKeyframeInterval;
 }
+
+/// <summary>Dither algorithm for pixels whose palette error exceeds the dither floor.</summary>
+public enum GifDitherMode { None, Ordered, FloydSteinberg, SierraLite }

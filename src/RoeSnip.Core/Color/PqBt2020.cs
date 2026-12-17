@@ -23,13 +23,14 @@ public static class PqBt2020
     /// <summary>Nits per scRGB unit.</summary>
     public const double ScRgbNits = 80.0;
 
-    private const double M1 = 2610.0 / 16384.0, M2 = 2523.0 / 4096.0 * 128.0;
-    private const double C1 = 3424.0 / 4096.0, C2 = 2413.0 / 4096.0 * 32.0, C3 = 2392.0 / 4096.0 * 32.0;
+    // Public: the Linux recording shader is built from the same constants (PqSdrMath mirrors it).
+    public const double M1 = 2610.0 / 16384.0, M2 = 2523.0 / 4096.0 * 128.0;
+    public const double C1 = 3424.0 / 4096.0, C2 = 2413.0 / 4096.0 * 32.0, C3 = 2392.0 / 4096.0 * 32.0;
 
     // Linear BT.2020 -> linear BT.709 (ITU-R BT.2087), row-major.
-    private const float M00 = 1.6604910f, M01 = -0.5876411f, M02 = -0.0728499f;
-    private const float M10 = -0.1245505f, M11 = 1.1328999f, M12 = -0.0083494f;
-    private const float M20 = -0.0181508f, M21 = -0.1005789f, M22 = 1.1187297f;
+    public const float M00 = 1.6604910f, M01 = -0.5876411f, M02 = -0.0728499f;
+    public const float M10 = -0.1245505f, M11 = 1.1328999f, M12 = -0.0083494f;
+    public const float M20 = -0.0181508f, M21 = -0.1005789f, M22 = 1.1187297f;
 
     private static readonly Lazy<float[]> s_lut = new(BuildLut);
 

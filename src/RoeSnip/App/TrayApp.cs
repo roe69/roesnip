@@ -183,6 +183,7 @@ public sealed class TrayApp : ITrayNotifier
         Application.EnableVisualStyles();
 
         _settings = AppComposition.LoadSettings?.Invoke() ?? RoeSnipSettings.Default;
+        AppComposition.OpenRecordingSettings = () => OpenSettings(showRecording: true);
 
         // Bug 4: make sure the save directory exists before anything (Browse, first save) touches
         // it. Save-time paths already create it (OverlayController, RecordingController, Program's
@@ -489,11 +490,12 @@ public sealed class TrayApp : ITrayNotifier
         }
     }
 
-    private void OpenSettings()
+    private void OpenSettings(bool showRecording = false)
     {
         if (_settingsWindow is not null)
         {
             _settingsWindow.Activate();
+            if (showRecording) _settingsWindow.ShowRecordingSection();
             return;
         }
 
@@ -522,6 +524,7 @@ public sealed class TrayApp : ITrayNotifier
         _settingsWindow = window;
         window.Closed += (_, _) => _settingsWindow = null;
         window.Show();
+        if (showRecording) window.ShowRecordingSection();
         window.Activate();
     }
 

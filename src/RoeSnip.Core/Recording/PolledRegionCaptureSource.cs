@@ -30,6 +30,9 @@ public sealed class PolledRegionCaptureSource : IRegionCaptureSource
     private int _started;
 
     public bool Paused { get; set; }
+
+    private volatile bool _showCursor = true;
+    public void SetShowCursor(bool show) => _showCursor = show;
     public event Action<Exception>? Faulted;
 
     public PolledRegionCaptureSource(MonitorInfo monitor, RectPhysical selectionPx, int targetFps,
@@ -131,7 +134,7 @@ public sealed class PolledRegionCaptureSource : IRegionCaptureSource
                 long packed = Volatile.Read(ref _originPacked);
                 int left = (int)(packed >> 32), top = (int)(uint)packed;
                 var cropped = CropFrame(full, left, top, _regionWidth, _regionHeight, out byte[] croppedPixels);
-                if (_cursor is not null && _cursor.TryRead(out var sprite, out int px, out int py))
+                if (_showCursor && _cursor is not null && _cursor.TryRead(out var sprite, out int px, out int py))
                 {
                     CursorCompositor.Draw(croppedPixels, cropped.Format, cropped.Width, cropped.Height, cropped.Stride,
                         cropped.SdrWhiteInBufferUnits, sprite, px - _monitor.BoundsPx.Left - left, py - _monitor.BoundsPx.Top - top);

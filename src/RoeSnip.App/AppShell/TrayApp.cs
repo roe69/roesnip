@@ -53,6 +53,9 @@ public sealed class TrayApp : ITrayNotifier
     private readonly IClassicDesktopStyleApplicationLifetime _lifetime;
 
     private RoeSnipSettings _settings = RoeSnipSettings.Default;
+
+    /// <summary>Opens Settings scrolled to its Recording section (the recording panel's "More options").</summary>
+    internal static Action? OpenRecordingSettings { get; private set; }
     private HotkeyManager? _hotkeyManager;
     private TrayIcon? _trayIcon;
     private CancellationTokenSource? _pipeListenerCts;
@@ -215,6 +218,7 @@ public sealed class TrayApp : ITrayNotifier
         }
 
         _settings = AppComposition.LoadSettingsOrDefault();
+        OpenRecordingSettings = () => OpenSettings(focusInstantCapture: false, showRecording: true);
 
         // Tray icon first, then pipe listener, then the (potentially modal) consent flow - the
         // same ordering rationale as the WPF app: an unanswered first-launch dialog must not leave
@@ -627,11 +631,12 @@ public sealed class TrayApp : ITrayNotifier
 
     private void OpenSettings() => OpenSettings(focusInstantCapture: false);
 
-    private void OpenSettings(bool focusInstantCapture)
+    private void OpenSettings(bool focusInstantCapture, bool showRecording = false)
     {
         if (_openSettingsWindow is not null)
         {
             _openSettingsWindow.Activate();
+            if (showRecording) _openSettingsWindow.ShowRecordingSection();
             if (focusInstantCapture)
             {
                 _openSettingsWindow.FocusInstantCapture();
@@ -658,6 +663,7 @@ public sealed class TrayApp : ITrayNotifier
         window.Closed += (_, _) => _openSettingsWindow = null;
         _openSettingsWindow = window;
         window.Show();
+        if (showRecording) window.ShowRecordingSection();
         if (OperatingSystem.IsMacOS())
         {
             window.Activate(); // tray-only (no Dock icon): bring the app and the window to the front

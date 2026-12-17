@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using RoeSnip.Core.Diagnostics;
 using RoeSnip.Core.Imaging;
 using RoeSnip.Core.Recording;
 using RoeSnip.Core.Recording.Gif;
@@ -67,6 +68,9 @@ public sealed class Mp4Encoder : IVideoEncoder
     /// one source of truth this constant delegates to.</summary>
     public const int AudioAacBytesPerSecond = Mp4BitrateEstimator.AudioAacBytesPerSecond;
 
+    /// <summary>eAVEncH264VProfile_High, written to MF_MT_MPEG2_PROFILE.</summary>
+    private const uint EAVEncH264VProfileHigh = 100;
+
     private readonly IMFSinkWriter _writer;
     private readonly int _streamIndex;
     private readonly int _audioStreamIndex; // -1 when this recording has no audio track
@@ -87,15 +91,38 @@ public sealed class Mp4Encoder : IVideoEncoder
     /// type differs).</summary>
     public static Mp4Encoder Create(
         string tempFilePath, int width, int height, int fps, bool withAudio = false,
-        GifSizePreset preset = GifSizePreset.Quality)
+        GifSizePreset preset = GifSizePreset.Quality, RecordingOptions? options = null)
+    {
+        options = (options ?? RecordingOptions.Default).Clamped();
+        try
+        {
+            return CreateCore(tempFilePath, width, height, fps, withAudio, preset, options, advanced: true);
+        }
+        catch (Exception ex)
+        {
+            // An option the encoder refused (profile, hardware MFT, keyframe spacing) must not cost the take.
+            FileLog.Write($"RoeSnip: MP4 options refused ({ex.Message}); retrying with plain settings");
+            return CreateCore(tempFilePath, width, height, fps, withAudio, preset, options, advanced: false);
+        }
+    }
+
+    private static Mp4Encoder CreateCore(
+        string tempFilePath, int width, int height, int fps, bool withAudio,
+        GifSizePreset preset, RecordingOptions options, bool advanced)
     {
         EnsureStarted();
         long bitrate = ComputeBitrate(width, height, fps, preset);
+        if (advanced) bitrate = Mp4QualityBitrate.Effective(options, bitrate);
 
         using var outputType = MediaFactory.MFCreateMediaType();
         outputType.Set(MediaTypeAttributeKeys.MajorType, MediaTypeGuids.Video).CheckError();
         outputType.Set(MediaTypeAttributeKeys.Subtype, VideoFormatGuids.H264).CheckError();
         outputType.Set(MediaTypeAttributeKeys.AvgBitrate, (uint)bitrate).CheckError();
+        if (advanced)
+        {
+            outputType.Set(MediaTypeAttributeKeys.Mpeg2Profile, EAVEncH264VProfileHigh).CheckError();
+            outputType.Set(MediaTypeAttributeKeys.MaxKeyframeSpacing, (uint)options.GopFrames(fps)).CheckError();
+        }
         outputType.Set(MediaTypeAttributeKeys.InterlaceMode, (uint)VideoInterlaceMode.Progressive).CheckError();
         MediaFactory.MFSetAttributeSize(outputType, MediaTypeAttributeKeys.FrameSize, (uint)width, (uint)height).CheckError();
         MediaFactory.MFSetAttributeRatio(outputType, MediaTypeAttributeKeys.FrameRate, (uint)fps, 1).CheckError();
@@ -116,15 +143,42 @@ public sealed class Mp4Encoder : IVideoEncoder
         int stride = width * 4;
         inputType.Set(MediaTypeAttributeKeys.DefaultStride, (uint)stride).CheckError();
 
-        using var attrs = MediaFactory.MFCreateAttributes(2);
+        using var attrs = MediaFactory.MFCreateAttributes(3);
         // Frames already arrive throttled by our own capture cadence - don't let MF pace-block
         // WriteSample a second time on top of that.
         attrs.Set(SinkWriterAttributeKeys.DisableThrottling, true).CheckError();
         attrs.Set(SinkWriterAttributeKeys.LowLatency, true).CheckError();
+        if (advanced)
+        {
+            // Hardware and Auto allow a GPU encoder MFT; Software pins the software one.
+            attrs.Set(SinkWriterAttributeKeys.ReadwriteEnableHardwareTransforms,
+                options.Encoder != Mp4EncoderChoice.Software).CheckError();
+        }
 
         IMFSinkWriter writer = MediaFactory.MFCreateSinkWriterFromURL(tempFilePath, null, attrs);
+        try
+        {
+            return Finish(writer, outputType, inputType, withAudio, options, advanced, fps);
+        }
+        catch
+        {
+            writer.Dispose();
+            throw;
+        }
+    }
+
+    private static Mp4Encoder Finish(IMFSinkWriter writer, IMFMediaType outputType, IMFMediaType inputType,
+        bool withAudio, RecordingOptions options, bool advanced, int fps)
+    {
         int streamIndex = writer.AddStream(outputType);
         writer.SetInputMediaType(streamIndex, inputType, null);
+        if (advanced && options.RateControl == Mp4RateControl.ConstantQuality)
+        {
+            // The encoder transform exists now and is still configurable; a refusal keeps the bitrate.
+            string? why = MfCodecApi.SetConstantQuality(
+                writer.NativePointer, streamIndex, Mp4QualityBitrate.ToMediaFoundationQuality(options.Quality));
+            FileLog.Write($"RoeSnip: MP4 constant quality {options.Quality}: {why ?? "ok"}");
+        }
 
         // The AAC audio track, when any capture source is enabled. Both streams MUST be added and
         // typed before the single shared BeginWriting call - MF rejects AddStream afterwards.
@@ -137,7 +191,9 @@ public sealed class Mp4Encoder : IVideoEncoder
             audioOutputType.Set(MediaTypeAttributeKeys.AudioSamplesPerSecond, (uint)AudioSampleRate).CheckError();
             audioOutputType.Set(MediaTypeAttributeKeys.AudioNumChannels, (uint)AudioChannels).CheckError();
             audioOutputType.Set(MediaTypeAttributeKeys.AudioBitsPerSample, (uint)AudioBitsPerSample).CheckError();
-            audioOutputType.Set(MediaTypeAttributeKeys.AudioAvgBytesPerSecond, (uint)AudioAacBytesPerSecond).CheckError();
+            audioOutputType.Set(MediaTypeAttributeKeys.AudioAvgBytesPerSecond, (uint)(advanced
+                ? Mp4QualityBitrate.NearestMfAacBytesPerSecond(options.AudioBitrateKbps)
+                : AudioAacBytesPerSecond)).CheckError();
             audioStreamIndex = writer.AddStream(audioOutputType);
 
             // PCM input type built straight from a WaveFormat - MFCreateAudioMediaType fills in
@@ -241,7 +297,7 @@ file static class ModuleInit
     {
         Mp4VideoEncoderRegistry.Register(
             () => OperatingSystem.IsWindows(),
-            (path, width, height, fps, withAudio, preset) => Mp4Encoder.Create(path, width, height, fps, withAudio, preset));
+            (path, width, height, fps, withAudio, preset, options) => Mp4Encoder.Create(path, width, height, fps, withAudio, preset, options));
 
         // Registered once here (not duplicated in AudioCapture.cs's own ModuleInit) since on Windows
         // all three capabilities are true together - MP4 encode and WASAPI mic/loopback capture both

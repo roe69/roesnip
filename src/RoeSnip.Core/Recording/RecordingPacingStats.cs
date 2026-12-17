@@ -101,6 +101,12 @@ public struct RecordingPacingStats
                     _source.ContentChanges, _source.ContentIntervalMs,
                     _source.Basis switch { LockBasis.Content => "content", LockBasis.Stream => "stream", _ => "none" })
                 : _source.LockN > 0 ? "; content not reported, lock basis stream" : "; content not reported";
+            // Grid picks that landed a beat off their grid point (a source frame never arrived).
+            if (_source.GridPicks > 0)
+            {
+                source += string.Format(inv, "; grid {0} picks early/late {1}/{2}",
+                    _source.GridPicks, _source.GridEarly, _source.GridLate);
+            }
         }
         return $"recording pacing: {_emitted} frame(s) emitted, {_duplicates} duplicate(s) dropped, {intervals} (target {_targetFps} fps); {source}";
     }

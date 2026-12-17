@@ -16,7 +16,9 @@
 //                                                               -> same as snapshot, count 1
 //   op 4 startRecord     u32 displayId | i32 x | i32 y | i32 w | i32 h | u32 fps
 //                        | u8 flags (1 cursor, 2 mic, 4 system audio) | u32 videoBps | u32 audioBps
-//                        | u16 pathBytes | UTF-8 path           -> u8 audio (1 mic, 2 system audio)
+//                        | u16 pathBytes | UTF-8 path
+//                        [| u32 keyframeFrames | u32 outW | u32 outH]  (optional trailer, 0 = default;
+//                        outW/outH scale the region)         -> u8 audio (1 mic, 2 system audio)
 //   op 5 pause / op 6 resume                                    -> -
 //   op 7 stop            -                                      -> u32 videoFrames | u32 dropped | u32 durationMs
 //   op 8 setOrigin       i32 x | i32 y                          -> -
@@ -73,6 +75,8 @@ struct PayloadReader {
     var offset = 0
 
     init(_ data: Data) { self.data = data }
+
+    var remaining: Int { data.count - offset }
 
     mutating func read<T: FixedWidthInteger>(_ type: T.Type) throws -> T {
         let size = MemoryLayout<T>.size
@@ -315,9 +319,19 @@ final class Server {
             throw ScksnapError.noDisplay("display \(displayId) not found in shareable content")
         }
 
+        // Optional trailer after the path (absent from older apps): keyframe frames | outW | outH,
+        // 0 = the default (2 s of frames, the region size).
+        var keyframeFrames = 0, outW = 0, outH = 0
+        if reader.remaining >= 12 {
+            keyframeFrames = Int(try reader.read(UInt32.self))
+            outW = Int(try reader.read(UInt32.self))
+            outH = Int(try reader.read(UInt32.self))
+        }
         let request = RecordRequest(displayID: displayId, x: x, y: y, width: w, height: h, fps: fps,
             cursor: flags & 1 != 0, microphone: flags & 2 != 0, systemAudio: flags & 4 != 0,
-            videoBitrate: videoBps, audioBitrate: audioBps, path: path)
+            videoBitrate: videoBps, audioBitrate: audioBps, path: path,
+            keyframeFrames: keyframeFrames > 0 ? keyframeFrames : fps * 2,
+            outWidth: outW > 0 ? outW : w, outHeight: outH > 0 ? outH : h)
         let rec = try Recorder(request: request, info: info)
         rec.onFailure = { [weak self] message in self?.sendEvent(EVENT_RECORDING_FAILED, message) }
         do {

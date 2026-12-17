@@ -223,6 +223,11 @@ struct RecordRequest {
     let videoBitrate: Int
     let audioBitrate: Int
     let path: String
+    /// Frames between keyframes (the app's keyframe seconds * fps).
+    let keyframeFrames: Int
+    /// Output size; equals width x height unless the take is scaled down.
+    let outWidth: Int
+    let outHeight: Int
 }
 
 struct RecordSummary {
@@ -282,12 +287,14 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureAudio
 
         let videoSettings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.h264,
-            AVVideoWidthKey: request.width,
-            AVVideoHeightKey: request.height,
+            AVVideoWidthKey: request.outWidth,
+            AVVideoHeightKey: request.outHeight,
             AVVideoCompressionPropertiesKey: [
+                // AVAssetWriter's H.264 has no constant-quality key: the app derives this bitrate
+                // from its Quality setting.
                 AVVideoAverageBitRateKey: request.videoBitrate,
                 AVVideoExpectedSourceFrameRateKey: request.fps,
-                AVVideoMaxKeyFrameIntervalKey: request.fps * 2,
+                AVVideoMaxKeyFrameIntervalKey: request.keyframeFrames,
                 AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
                 AVVideoAllowFrameReorderingKey: false,
             ] as [String: Any],
@@ -298,7 +305,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureAudio
             ],
         ]
         guard writer.canApply(outputSettings: videoSettings, forMediaType: .video) else {
-            throw ScksnapError.failure("H.264 cannot encode a \(request.width)x\(request.height) region")
+            throw ScksnapError.failure("H.264 cannot encode a \(request.outWidth)x\(request.outHeight) region")
         }
         let video = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
         video.expectsMediaDataInRealTime = true
@@ -330,12 +337,13 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureAudio
         }
 
         let cfg = SCStreamConfiguration()
-        cfg.width = request.width
-        cfg.height = request.height
+        // The stream scales the region (sourceRect, region pixels) to the output size.
+        cfg.width = request.outWidth
+        cfg.height = request.outHeight
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
         cfg.colorSpaceName = CGColorSpace.sRGB
         cfg.showsCursor = request.cursor
-        cfg.scalesToFit = false
+        cfg.scalesToFit = request.outWidth != request.width || request.outHeight != request.height
         cfg.queueDepth = 6
         cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, request.fps)))
         if #available(macOS 14.0, *) { cfg.captureResolution = .best }

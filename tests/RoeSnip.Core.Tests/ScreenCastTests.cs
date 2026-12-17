@@ -171,6 +171,93 @@ public class GstEncoderCatalogTests
         Assert.Equal("openh264enc rate-control=bitrate bitrate=8000000", byName["openh264enc"].Describe(8_000_000));
     }
 
+    private sealed class FakeInfo : IGstElementInfo
+    {
+        private readonly HashSet<string> _props;
+        private readonly HashSet<string> _nicks;
+        public FakeInfo(string[] props, params string[] nicks) { _props = new(props); _nicks = new(nicks); }
+        public bool HasProperty(string name) => _props.Contains(name);
+        public bool HasEnumNick(string property, string nick) => _nicks.Contains(property + ":" + nick);
+    }
+
+    private static GstEncoderCandidate El(string name) => GstEncoderCatalog.H264.Single(c => c.Element == name);
+
+    [Fact]
+    public void Describe_AutoRate_UsesTierBitrate_AndKeyframeInterval()
+    {
+        var o = RecordingOptions.Default; // 2 s keyframes
+        Assert.Equal("nvh264enc bitrate=8000 gop-size=120", El("nvh264enc").Describe(o, 8_000_000, 60, null));
+        Assert.Equal("x264enc bitrate=8000 speed-preset=veryfast key-int-max=120", El("x264enc").Describe(o, 8_000_000, 60, null));
+        Assert.Equal("openh264enc rate-control=bitrate bitrate=8000000 gop-size=120", El("openh264enc").Describe(o, 8_000_000, 60, null));
+    }
+
+    [Fact]
+    public void Describe_BitrateMode_UsesTheExplicitRate()
+    {
+        var o = RecordingOptions.Default with { RateControl = Mp4RateControl.Bitrate, BitrateKbps = 20000, KeyframeSeconds = 1 };
+        Assert.Equal("vah264enc bitrate=20000 key-int-max=30", El("vah264enc").Describe(o, 8_000_000, 30, null));
+        Assert.Equal("vaapih264enc bitrate=20000 keyframe-period=30", El("vaapih264enc").Describe(o, 8_000_000, 30, null));
+    }
+
+    [Fact]
+    public void Describe_ConstantQuality_PerElement()
+    {
+        var o = RecordingOptions.Default with { RateControl = Mp4RateControl.ConstantQuality, Quality = 18 };
+        Assert.Equal("x264enc pass=quant quantizer=18 speed-preset=veryfast key-int-max=120", El("x264enc").Describe(o, 8_000_000, 60, null));
+        Assert.Equal("vah264enc rate-control=cqp qpi=18 qpp=18 key-int-max=120", El("vah264enc").Describe(o, 8_000_000, 60, null));
+        Assert.Equal("vaapih264enc rate-control=cqp init-qp=18 keyframe-period=120", El("vaapih264enc").Describe(o, 8_000_000, 60, null));
+        Assert.Equal("nvh264enc rc-mode=constqp qp-const=18 gop-size=120", El("nvh264enc").Describe(o, 8_000_000, 60, null));
+        // openh264enc has no safe quality mode: Quality 18 = tier * 2^(2/6)
+        Assert.Equal("openh264enc rate-control=bitrate bitrate=10079368 gop-size=120", El("openh264enc").Describe(o, 8_000_000, 60, null));
+    }
+
+    [Fact]
+    public void Describe_Nvenc_UsesWhicheverRateControlNickTheElementOffers()
+    {
+        var o = RecordingOptions.Default with { RateControl = Mp4RateControl.ConstantQuality, Quality = 25 };
+        var oldNv = new FakeInfo(new[] { "rc-mode", "qp-const", "gop-size", "bitrate" }, "rc-mode:constqp", "rc-mode:vbr");
+        var newNv = new FakeInfo(new[] { "rc-mode", "qp-const", "gop-size", "bitrate" }, "rc-mode:cqp", "rc-mode:vbr");
+        Assert.Equal("nvh264enc rc-mode=constqp qp-const=25 gop-size=60", El("nvh264enc").Describe(o, 8_000_000, 30, oldNv));
+        Assert.Equal("nvh264enc rc-mode=cqp qp-const=25 gop-size=60", El("nvh264enc").Describe(o, 8_000_000, 30, newNv));
+    }
+
+    [Fact]
+    public void Describe_MissingProperties_AreLeftOut_AndQualityFallsBackToBitrate()
+    {
+        var o = RecordingOptions.Default with { RateControl = Mp4RateControl.ConstantQuality, Quality = 20 };
+        var bare = new FakeInfo(new[] { "bitrate" });
+        Assert.Equal("nvh264enc bitrate=8000", El("nvh264enc").Describe(o, 8_000_000, 30, bare));
+        Assert.Equal("vah264enc bitrate=8000", El("vah264enc").Describe(o, 8_000_000, 30, bare));
+    }
+
+    [Fact]
+    public void X264_QuantizerIsCappedAt50()
+    {
+        var o = RecordingOptions.Default with { RateControl = Mp4RateControl.ConstantQuality, Quality = 51 };
+        Assert.Contains("quantizer=50", El("x264enc").Describe(o, 8_000_000, 30, null));
+    }
+
+    [Fact]
+    public void ForChoice_HardwareOnlyOrSoftwareOnly()
+    {
+        var all = GstEncoderCatalog.H264;
+        Assert.Equal(new[] { "nvh264enc", "vah264enc", "vaapih264enc" },
+            GstEncoderCatalog.ForChoice(all, Mp4EncoderChoice.Hardware).Select(c => c.Element));
+        Assert.Equal(new[] { "x264enc", "openh264enc" },
+            GstEncoderCatalog.ForChoice(all, Mp4EncoderChoice.Software).Select(c => c.Element));
+        Assert.Equal(all.Count, GstEncoderCatalog.ForChoice(all, Mp4EncoderChoice.Auto).Count);
+    }
+
+    [Fact]
+    public void HighProfileCaps_ForEveryEncoderThatSupportsIt()
+    {
+        foreach (var name in new[] { "nvh264enc", "vah264enc", "vaapih264enc", "x264enc" })
+        {
+            Assert.Equal("video/x-h264,profile=high", El(name).ProfileCaps);
+        }
+        Assert.Equal("", El("openh264enc").ProfileCaps);
+    }
+
     [Fact]
     public void Audio_PrefersAac_OpusLast()
     {

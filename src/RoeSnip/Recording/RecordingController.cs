@@ -234,14 +234,17 @@ internal sealed class RecordingSession
     private int _targetFps;
     private string? _mp4TempPath;
     private string? _gifTempPath;
-    // GIF downscaled render (quality/fps expansion workstream; Compact 0.75 / Minimal 0.5 - see
-    // GifEncoderOptions.RenderScale's own doc comment): the SCALED canvas dimensions GifEncoder.Create
-    // was actually opened with, and the scale that produced them. Fixed at BeginCapture, read by
-    // EncoderLoop every frame; 1.0/selection-sized is every other tier's (and MP4's) unchanged
-    // behavior.
-    private int _gifCanvasWidth;
-    private int _gifCanvasHeight;
-    private double _gifRenderScale = 1.0;
+    // Output canvas the encoder was opened with (both formats): the selection scaled by the tier's
+    // RenderScale (GIF) and Settings' output scale. _scaled = frames are area-downsampled to it
+    // before encoding. Fixed at BeginCapture, read by the encoder loops every frame.
+    private int _outWidth;
+    private int _outHeight;
+    private bool _scaled;
+    // This take's Settings > Recording options, loaded fresh at BeginCapture (never mid-take).
+    private RoeSnip.Core.Recording.RecordingOptions _recOptions = RoeSnip.Core.Recording.RecordingOptions.Default;
+    private DispatcherTimer? _countdownTimer;
+    private int _countdownLeft;
+    private bool _countdownDone; // the countdown ran: the next BeginCapture starts the take at once
     private int _ended; // Interlocked guard - TeardownSession must run its body exactly once
 
     private Phase _phase = Phase.Setup;
@@ -402,6 +405,7 @@ internal sealed class RecordingSession
             _chrome.SystemAudioToggled += v => SetAudioToggle(mic: null, systemAudio: v);
             _chrome.SizePresetChanged += SetSizePreset;
             _chrome.FpsChanged += SetFps;
+            _chrome.MoreOptionsRequested += () => AppComposition.OpenRecordingSettings?.Invoke();
             _chrome.Show();
 
             FileLog.Write($"RoeSnip: recording setup opened ({_format}, {_selectionPx.Width}x{_selectionPx.Height})");
@@ -465,7 +469,7 @@ internal sealed class RecordingSession
         _liveSettings = _liveSettings with { RecordMicrophone = _mic, RecordSystemAudio = _systemAudio };
         try
         {
-            SettingsStore.Save(_liveSettings);
+            SettingsStore.Save(_liveSettings = KeepRecordingFields(_liveSettings));
         }
         catch (Exception ex)
         {
@@ -496,7 +500,7 @@ internal sealed class RecordingSession
 
         try
         {
-            SettingsStore.Save(_liveSettings);
+            SettingsStore.Save(_liveSettings = KeepRecordingFields(_liveSettings));
         }
         catch (Exception ex)
         {
@@ -521,7 +525,7 @@ internal sealed class RecordingSession
 
         try
         {
-            SettingsStore.Save(_liveSettings);
+            SettingsStore.Save(_liveSettings = KeepRecordingFields(_liveSettings));
         }
         catch (Exception ex)
         {
@@ -608,7 +612,7 @@ internal sealed class RecordingSession
         RegionRecorder newRecorder;
         try
         {
-            newRecorder = new RegionRecorder(destMonitor, MultiMonitorRecording.ToMonitorRelative(clamped, destMonitor), _targetFps);
+            newRecorder = new RegionRecorder(destMonitor, MultiMonitorRecording.ToMonitorRelative(clamped, destMonitor), _targetFps) { ShowCursor = _recOptions.ShowCursor };
             newRecorder.Faulted += OnRecorderFaulted;
             // Carry the session's own pause state onto the new recorder BEFORE Start() - a handoff
             // can happen while Reviewing (the recorder stays alive, paused, so Resume can continue
@@ -864,7 +868,7 @@ internal sealed class RecordingSession
             newRecorders = new RegionRecorder[builtSlots.Length];
             for (int i = 0; i < builtSlots.Length; i++)
             {
-                var r = new RegionRecorder(builtSlots[i].Monitor, builtSlots[i].MonitorRelativeCrop, _targetFps);
+                var r = new RegionRecorder(builtSlots[i].Monitor, builtSlots[i].MonitorRelativeCrop, _targetFps) { ShowCursor = _recOptions.ShowCursor };
                 r.Faulted += OnRecorderFaulted;
                 r.Paused = _paused; // carry the session's own pause state, same reason HandoffToMonitor does
                 newRecorders[i] = r;
@@ -944,16 +948,79 @@ internal sealed class RecordingSession
         }
     }
 
+    /// <summary>The session's settings copy is older than Settings > Recording edits made while it is
+    /// open (the panel's "More options"): take those fields from disk before each save so a preset
+    /// or fps click never writes the old values back.</summary>
+    private static RoeSnipSettings KeepRecordingFields(RoeSnipSettings s)
+    {
+        try
+        {
+            var f = SettingsStore.Load();
+            return s with
+            {
+                RecRateControl = f.RecRateControl, RecQuality = f.RecQuality, RecBitrateKbps = f.RecBitrateKbps,
+                RecEncoder = f.RecEncoder, RecKeyframeSeconds = f.RecKeyframeSeconds,
+                RecAudioBitrateKbps = f.RecAudioBitrateKbps, RecScalePercent = f.RecScalePercent,
+                RecShowCursor = f.RecShowCursor, RecCountdownSeconds = f.RecCountdownSeconds,
+                RecMaxDurationSeconds = f.RecMaxDurationSeconds, RecGifColors = f.RecGifColors,
+                RecGifDither = f.RecGifDither, RecGifDitherStrength = f.RecGifDitherStrength,
+                RecGifLoopCount = f.RecGifLoopCount,
+            };
+        }
+        catch
+        {
+            return s;
+        }
+    }
+
+    /// <summary>Shows N..1 in the chrome's clock, one per second, then starts the take. Cancel
+    /// (TeardownSession) stops it.</summary>
+    private void StartCountdown()
+    {
+        _countdownLeft = _recOptions.CountdownSeconds;
+        _chrome?.ShowCountdown(_countdownLeft);
+        _countdownTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _countdownTimer.Tick += (_, _) =>
+        {
+            if (--_countdownLeft > 0)
+            {
+                _chrome?.ShowCountdown(_countdownLeft);
+                return;
+            }
+            StopCountdown();
+            _countdownDone = true;
+            _chrome?.ShowCountdown(null);
+            BeginCapture();
+        };
+        _countdownTimer.Start();
+    }
+
+    private void StopCountdown()
+    {
+        _countdownTimer?.Stop();
+        _countdownTimer = null;
+    }
+
     /// <summary>UI thread only (chrome's Start button, or PrtScr in Setup). Builds the actual WGC
     /// capture + encoder pipeline and starts it - everything the old single-shot Start() used to do
     /// immediately. On failure, tears the whole session down (nothing was capturing yet, so there
     /// is nothing to save).</summary>
     private void BeginCapture()
     {
-        if (_phase != Phase.Setup)
+        if (_phase != Phase.Setup || _countdownTimer is not null)
         {
             return; // stray double-invoke (e.g. Start clicked twice before the first click applied)
         }
+
+        // Fresh load: Settings may have been edited since this session opened.
+        try { _recOptions = RoeSnip.Core.Recording.RecordingOptions.FromSettings(SettingsStore.Load()); }
+        catch { _recOptions = RoeSnip.Core.Recording.RecordingOptions.FromSettings(_settings); }
+        if (_recOptions.CountdownSeconds > 0 && !_countdownDone)
+        {
+            StartCountdown();
+            return;
+        }
+        _countdownDone = false;
 
         try
         {
@@ -984,7 +1051,7 @@ internal sealed class RecordingSession
             {
                 _monitor = intersecting[0];
                 _fixedToneMapOpts = ComputeFixedToneMapOpts(_monitor);
-                _recorder = new RegionRecorder(_monitor, MultiMonitorRecording.ToMonitorRelative(_selectionPx, _monitor), _targetFps);
+                _recorder = new RegionRecorder(_monitor, MultiMonitorRecording.ToMonitorRelative(_selectionPx, _monitor), _targetFps) { ShowCursor = _recOptions.ShowCursor };
                 _recorder.Faulted += OnRecorderFaulted;
             }
             // Spanning's own RegionRecorder set is built further down (StartSpanningRecorders),
@@ -1008,9 +1075,11 @@ internal sealed class RecordingSession
                 // The preset is whatever the Setup-phase size row last selected for MP4 (or the
                 // persisted Mp4SizePreset default, if it was never touched this session) - same
                 // "next take" contract as the GIF branch's own preset read below.
+                (_outWidth, _outHeight) = _recOptions.ScaledSize(_selectionPx.Width, _selectionPx.Height);
+                _scaled = _outWidth != _selectionPx.Width || _outHeight != _selectionPx.Height;
                 _mp4Encoder = Mp4Encoder.Create(
-                    _mp4TempPath, _selectionPx.Width, _selectionPx.Height, _targetFps,
-                    withAudio: _audio is not null, preset: _mp4SizePreset);
+                    _mp4TempPath, _outWidth, _outHeight, _targetFps,
+                    withAudio: _audio is not null, preset: _mp4SizePreset, options: _recOptions);
                 // Whether THIS take's MP4 carries an AAC track is fixed here forever - a soft stop
                 // releases the engine for the review span, and resume-from-review consults this to
                 // know whether to bring it back.
@@ -1022,17 +1091,14 @@ internal sealed class RecordingSession
                 // The preset is whatever the Setup-phase GIF row last selected (or the persisted
                 // settings default, if it was never touched this session) - see SetGifSizePreset's
                 // doc comment for why reading the field here is the correct "next take" contract.
-                var gifOptions = GifSizePresets.ForPreset(_gifSizePreset);
-                _gifRenderScale = gifOptions.RenderScale;
-                // Compact (0.75) and Minimal (0.5) set RenderScale < 1.0 today; every other tier keeps
-                // the encoder's canvas exactly the selection size (already even - RoundDownToEven
-                // upstream). Below 1.0, floor each dimension to even AFTER scaling (scaling an even
-                // selection can still land on an odd number, e.g. 802 -> 401 at 0.5, or 402 -> 301 at
-                // 0.75) - GifEncoder.Create has no tolerance for odd dimensions any more than the
-                // unscaled path does.
-                _gifCanvasWidth = _gifRenderScale < 1.0 ? ScaledCanvasDimension(_selectionPx.Width, _gifRenderScale) : _selectionPx.Width;
-                _gifCanvasHeight = _gifRenderScale < 1.0 ? ScaledCanvasDimension(_selectionPx.Height, _gifRenderScale) : _selectionPx.Height;
-                _gifEncoder = GifEncoder.Create(_gifTempPath, _gifCanvasWidth, _gifCanvasHeight, options: gifOptions);
+                var tier = GifSizePresets.ForPreset(_gifSizePreset);
+                var gifOptions = _recOptions.ApplyToGif(tier);
+                // The tier's RenderScale (Compact 0.75, Minimal 0.5) times Settings' output scale;
+                // ResolveCanvas keeps both sides even.
+                RoeSnip.Core.Recording.GifRegionDownsample.ResolveCanvas(_selectionPx.Width, _selectionPx.Height,
+                    tier.RenderScale * _recOptions.ScalePercent / 100.0, gifOptions.MaxWidth, out _outWidth, out _outHeight);
+                _scaled = _outWidth != _selectionPx.Width || _outHeight != _selectionPx.Height;
+                _gifEncoder = GifEncoder.Create(_gifTempPath, _outWidth, _outHeight, options: gifOptions);
             }
 
             // Started last (after the encoder is ready to receive frames) so no captured frame is
@@ -1128,7 +1194,7 @@ internal sealed class RecordingSession
         {
             for (int i = 0; i < slots.Length; i++)
             {
-                var r = new RegionRecorder(slots[i].Monitor, slots[i].MonitorRelativeCrop, _targetFps);
+                var r = new RegionRecorder(slots[i].Monitor, slots[i].MonitorRelativeCrop, _targetFps) { ShowCursor = _recOptions.ShowCursor };
                 r.Faulted += OnRecorderFaulted;
                 recorders[i] = r;
             }
@@ -1179,7 +1245,14 @@ internal sealed class RecordingSession
 
             // No duration cap for either format: GIF frames stream to a temp file now (see
             // GifEncoder), so the old 60-second in-memory-buffering cap has no reason to exist.
-            _chrome!.SetElapsed(elapsed, cap: null);
+            // Settings' "Stop after" soft-stops to review like the Stop button.
+            TimeSpan? cap = _recOptions.MaxDurationSeconds > 0 ? TimeSpan.FromSeconds(_recOptions.MaxDurationSeconds) : null;
+            _chrome!.SetElapsed(elapsed, cap);
+            if (cap is { } limit && elapsed >= limit)
+            {
+                FileLog.Write($"RoeSnip: recording reached the {_recOptions.MaxDurationSeconds}s limit; stopping");
+                StopCaptureToReview();
+            }
         }));
     }
 
@@ -1513,6 +1586,13 @@ internal sealed class RecordingSession
     /// in-progress or already-stopped take, then tears the session down.</summary>
     private void CancelAndDiscard()
     {
+        if (_countdownTimer is not null)
+        {
+            // Cancel / Escape during the countdown aborts the countdown only; Setup stays open.
+            StopCountdown();
+            _chrome?.ShowCountdown(null);
+            return;
+        }
         bool joined = HardStopCaptureIfNeeded();
         if (joined)
         {
@@ -1973,6 +2053,7 @@ internal sealed class RecordingSession
         {
             return;
         }
+        StopCountdown();
         FileLog.Write($"RoeSnip: recording session ending (saved={finalPath is not null})");
 
         DisposeReviewCopyHook(); // a system-wide keyboard hook must never outlive its session
@@ -2138,7 +2219,7 @@ internal sealed class RecordingSession
         // harmless housekeeping, not because it's required for correctness.
         byte[]? gifTonemapA = null, gifTonemapB = null, mp4Tonemap = null;
         bool gifUseA = true;
-        // GIF downscaled render (Compact/Minimal tiers, _gifRenderScale < 1.0 - see
+        // GIF downscaled render (Compact/Minimal tiers, _scaled - see
         // GifEncoderOptions.RenderScale's own doc comment): a THIRD persistent exactly-scaled-canvas
         // buffer, allocated once on first use, that the box-filtered downsample writes into before
         // AddFrame ever sees it. Kept separate from gifTonemapA/B (which stay full selection size,
@@ -2230,7 +2311,14 @@ internal sealed class RecordingSession
                             int mp4Len = frame.Width * 4 * frame.Height;
                             if (mp4Tonemap is null || mp4Tonemap.Length != mp4Len) mp4Tonemap = new byte[mp4Len];
                             var sdr = SdrImage.FromCapturedFrame(frame, _fixedToneMapOpts, mp4Tonemap);
-                            _mp4Encoder!.WriteFrame(sdr, media100ns);
+                            SdrImage mp4Src = sdr;
+                            if (_scaled)
+                            {
+                                gifScaledScratch ??= new byte[_outWidth * 4 * _outHeight];
+                                RoeSnip.Core.Recording.GifRegionDownsample.AreaDownsample(sdr.Pixels, sdr.Width, sdr.Height, gifScaledScratch, _outWidth, _outHeight);
+                                mp4Src = new SdrImage(_outWidth, _outHeight, gifScaledScratch);
+                            }
+                            _mp4Encoder!.WriteFrame(mp4Src, media100ns);
                             pacing.Emit(media100ns);
 
                             // Same raw-skip baseline discipline as the GIF branch below: keep THIS
@@ -2256,11 +2344,11 @@ internal sealed class RecordingSession
                             // encoder's own canvas was opened at the scaled size in BeginCapture, so
                             // every frame handed to AddFrame from here on must already match it.
                             SdrImage encodeSource = sdr;
-                            if (_gifRenderScale < 1.0)
+                            if (_scaled)
                             {
-                                gifScaledScratch ??= new byte[_gifCanvasWidth * 4 * _gifCanvasHeight];
-                                BoxDownsampleGifFrame(sdr.Pixels, sdr.Width, sdr.Height, gifScaledScratch, _gifCanvasWidth, _gifCanvasHeight);
-                                encodeSource = new SdrImage(_gifCanvasWidth, _gifCanvasHeight, gifScaledScratch);
+                                gifScaledScratch ??= new byte[_outWidth * 4 * _outHeight];
+                                RoeSnip.Core.Recording.GifRegionDownsample.AreaDownsample(sdr.Pixels, sdr.Width, sdr.Height, gifScaledScratch, _outWidth, _outHeight);
+                                encodeSource = new SdrImage(_outWidth, _outHeight, gifScaledScratch);
                             }
 
                             // GifEncoder owns the timing: it diffs against the last emitted frame,
@@ -2562,17 +2650,26 @@ internal sealed class RecordingSession
 
                     if (_format == RecordingFormat.Mp4)
                     {
-                        _mp4Encoder!.WriteFrame(new SdrImage(canvasWidth, canvasHeight, canvas), media100ns);
+                        if (_scaled)
+                        {
+                            gifScaledScratch ??= new byte[_outWidth * 4 * _outHeight];
+                            RoeSnip.Core.Recording.GifRegionDownsample.AreaDownsample(canvas, canvasWidth, canvasHeight, gifScaledScratch, _outWidth, _outHeight);
+                            _mp4Encoder!.WriteFrame(new SdrImage(_outWidth, _outHeight, gifScaledScratch), media100ns);
+                        }
+                        else
+                        {
+                            _mp4Encoder!.WriteFrame(new SdrImage(canvasWidth, canvasHeight, canvas), media100ns);
+                        }
                         pacing.Emit(media100ns);
                     }
                     else
                     {
                         SdrImage encodeSource;
-                        if (_gifRenderScale < 1.0)
+                        if (_scaled)
                         {
-                            gifScaledScratch ??= new byte[_gifCanvasWidth * 4 * _gifCanvasHeight];
-                            BoxDownsampleGifFrame(canvas, canvasWidth, canvasHeight, gifScaledScratch, _gifCanvasWidth, _gifCanvasHeight);
-                            encodeSource = new SdrImage(_gifCanvasWidth, _gifCanvasHeight, gifScaledScratch);
+                            gifScaledScratch ??= new byte[_outWidth * 4 * _outHeight];
+                            RoeSnip.Core.Recording.GifRegionDownsample.AreaDownsample(canvas, canvasWidth, canvasHeight, gifScaledScratch, _outWidth, _outHeight);
+                            encodeSource = new SdrImage(_outWidth, _outHeight, gifScaledScratch);
                         }
                         else
                         {
@@ -2637,67 +2734,6 @@ internal sealed class RecordingSession
                 }
                 try { _gifEncoder?.FinalizeAndClose(now - pausedTotal); }
                 catch (Exception ex) { FileLog.Write($"RoeSnip: GIF finalize failed: {ex}"); }
-            }
-        }
-    }
-
-    /// <summary>UI thread (BeginCapture). Scales <paramref name="fullSize"/> by <paramref name="scale"/>
-    /// and floors the result to the nearest even number, minimum 2 - GifEncoder.Create's canvas
-    /// dimensions must be even for the same reason RecordingController.RoundDownToEven already
-    /// floors the UNSCALED selection (H.264 4:2:0 chroma subsampling on the MP4 path; kept even here
-    /// too purely for symmetry with that convention, GIF itself has no such constraint).</summary>
-    private static int ScaledCanvasDimension(int fullSize, double scale)
-    {
-        int scaled = (int)(fullSize * scale);
-        return Math.Max(2, scaled - (scaled % 2));
-    }
-
-    /// <summary>Encoder thread only. Box-filter downsample of a tone-mapped BGRA8 buffer into a
-    /// smaller, caller-owned destination buffer (GIF downscaled render, Compact 0.75 / Minimal 0.5
-    /// - see GifEncoderOptions.RenderScale's own doc comment). Each destination pixel averages the
-    /// axis-aligned source rect that maps to it under uniform (srcSize/dstSize) scaling - at
-    /// Minimal's 0.5 that rect is always a plain 2x2 block; at Compact's 0.75 (non-integer ratio)
-    /// the integer-floored boundaries produce a repeating 1,1,2-pixel rect pattern per axis, i.e.
-    /// an integer-snapped area average in which every source pixel contributes wholly to exactly
-    /// one destination pixel (no fractional edge weights - a deliberate approximation of the exact
-    /// fractional-coverage box filter, accepted because the per-pixel weight error is at most one
-    /// source pixel's worth and GifSizeBenchmarkTests' scale-aware visual gates measure the whole
-    /// 0.75 path at meanErr 1.26 on scroll text, nowhere near a legibility problem, without the
-    /// per-pixel weight state an exact filter would need in this alloc-free hot loop). The general
-    /// ratio math below works for any RenderScale in the validated 0.25-1.0 range without a
-    /// separate code path. Alloc-free: <paramref name="dst"/> is the caller's reused scratch buffer
-    /// (see EncoderLoop's own LOH/Gen2 discipline note), never allocated here.</summary>
-    private static void BoxDownsampleGifFrame(byte[] src, int srcWidth, int srcHeight, byte[] dst, int dstWidth, int dstHeight)
-    {
-        for (int dy = 0; dy < dstHeight; dy++)
-        {
-            int sy0 = dy * srcHeight / dstHeight;
-            int sy1 = Math.Min(srcHeight, Math.Max(sy0 + 1, (dy + 1) * srcHeight / dstHeight));
-            for (int dx = 0; dx < dstWidth; dx++)
-            {
-                int sx0 = dx * srcWidth / dstWidth;
-                int sx1 = Math.Min(srcWidth, Math.Max(sx0 + 1, (dx + 1) * srcWidth / dstWidth));
-
-                long sumB = 0, sumG = 0, sumR = 0;
-                int count = 0;
-                for (int sy = sy0; sy < sy1; sy++)
-                {
-                    int rowOffset = sy * srcWidth * 4;
-                    for (int sx = sx0; sx < sx1; sx++)
-                    {
-                        int so = rowOffset + sx * 4;
-                        sumB += src[so];
-                        sumG += src[so + 1];
-                        sumR += src[so + 2];
-                        count++;
-                    }
-                }
-
-                int doff = (dy * dstWidth + dx) * 4;
-                dst[doff] = (byte)(sumB / count);
-                dst[doff + 1] = (byte)(sumG / count);
-                dst[doff + 2] = (byte)(sumR / count);
-                dst[doff + 3] = 255;
             }
         }
     }
