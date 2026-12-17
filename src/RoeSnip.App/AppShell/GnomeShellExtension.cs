@@ -160,6 +160,8 @@ public static class GnomeShellExtension
           "description": "Lets RoeSnip's capture key work while shell menus are open. Installed and managed by RoeSnip.",
           "shell-version": ["45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55"],
           "session-modes": ["user", "unlock-dialog"],
+          "version": 2,
+          "version-name": "2",
           "url": "https://github.com/roe69/roesnip"
         }
         """;
@@ -180,6 +182,13 @@ public static class GnomeShellExtension
             ~(Shell.ActionMode.LOGIN_SCREEN | Shell.ActionMode.LOCK_SCREEN | Shell.ActionMode.UNLOCK_SCREEN);
         const RETRY_MS = 2000;
         const CLOSE_MENUS_WITHIN_MS = 3000;
+
+        // The resident's D-Bus object (AppShell/ResidentCaptureService.cs): a key press calls Capture
+        // there with the key time; only when that fails is the capture command spawned.
+        const BUS_NAME = 'net.roelite.roesnip.Resident';
+        const OBJECT_PATH = '/net/roelite/roesnip/Resident';
+        const IFACE = 'net.roelite.roesnip.Resident';
+        const CALL_TIMEOUT_MS = 1000;
 
         export default class RoeSnipExtension extends Extension {
             enable() {
@@ -291,11 +300,33 @@ public static class GnomeShellExtension
                         return GLib.SOURCE_REMOVE;
                     });
                 }
+                const keyUs = GLib.get_monotonic_time();
+                const command = this._command;
                 try {
-                    const app = Gio.AppInfo.create_from_commandline(this._command, 'RoeSnip', Gio.AppInfoCreateFlags.NONE);
-                    app.launch([], global.create_app_launch_context(0, -1));
+                    Gio.DBus.session.call(BUS_NAME, OBJECT_PATH, IFACE, 'Capture',
+                        new GLib.Variant('(t)', [keyUs]), null, Gio.DBusCallFlags.NO_AUTO_START,
+                        CALL_TIMEOUT_MS, null, (connection, result) => {
+                            try {
+                                connection.call_finish(result);
+                                console.log('RoeSnip: key served over D-Bus');
+                            } catch (e) {
+                                console.log(`RoeSnip: D-Bus capture failed (${e.message}); spawning`);
+                                this._spawn(command);
+                            }
+                        });
                 } catch (e) {
-                    console.error(`RoeSnip: could not run ${this._command}: ${e.message}`);
+                    console.log(`RoeSnip: D-Bus capture not sent (${e.message}); spawning`);
+                    this._spawn(command);
+                }
+            }
+
+            _spawn(command) {
+                try {
+                    const app = Gio.AppInfo.create_from_commandline(command, 'RoeSnip', Gio.AppInfoCreateFlags.NONE);
+                    app.launch([], global.create_app_launch_context(0, -1));
+                    console.log('RoeSnip: key served by spawning the capture command');
+                } catch (e) {
+                    console.error(`RoeSnip: could not run ${command}: ${e.message}`);
                 }
             }
 

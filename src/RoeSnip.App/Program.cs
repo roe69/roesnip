@@ -960,6 +960,16 @@ public static class Program
             return AppComposition.RunDisableElevatedStartupCli?.Invoke() ?? 1;
         }
 
+        // Bare `capture` with a resident running (the GNOME gsd keybinding spawns this on every key
+        // press): poke it and exit before anything below loads - no platform assemblies (their module
+        // initializers include the GStreamer stack selection, setenv + dlopen), no settings, no Avalonia.
+        if (args.Length == 1 && args[0] == "capture"
+            && AppShell.SingleInstance.IsResidentRunning()
+            && AppShell.SingleInstance.SignalExistingInstance(AppShell.InstanceSignal.TriggerCapture))
+        {
+            return 0;
+        }
+
         // Platform assemblies self-register their ICaptureBackend via [ModuleInitializer], which
         // only runs when the assembly is LOADED - and .NET loads assemblies lazily on first type
         // reference. Force-load every referenced Platform.* assembly up front so

@@ -59,6 +59,9 @@ public sealed class TrayApp : ITrayNotifier
     private HotkeyManager? _hotkeyManager;
     private TrayIcon? _trayIcon;
     private CancellationTokenSource? _pipeListenerCts;
+#if LINUX_BACKEND
+    private ResidentCaptureService? _residentCapture;
+#endif
     private SettingsWindow? _openSettingsWindow;
     private AutomationServer? _automationServer;
     // The kept-capture menu items and the menu they belong to, held so RefreshKeptCaptureItems can
@@ -232,7 +235,15 @@ public sealed class TrayApp : ITrayNotifier
         CreateTrayIconDefensively();
 
         _pipeListenerCts = new CancellationTokenSource();
-        _ = SingleInstance.ListenForSignalsAsync(OnInstanceSignal, _pipeListenerCts.Token);
+        _ = SingleInstance.ListenForSignalsAsync(signal =>
+        {
+            KeyTimeClock.Mark(0); // a spawned `capture` carries no key time
+            OnInstanceSignal(signal);
+        }, _pipeListenerCts.Token);
+#if LINUX_BACKEND
+        // The GNOME Shell extension calls Capture here on the key press instead of spawning `capture`.
+        _ = Task.Run(async () => _residentCapture = await ResidentCaptureService.StartAsync(OnDbusCapture));
+#endif
 
         if (s_automationEnabled)
         {
@@ -537,6 +548,17 @@ public sealed class TrayApp : ITrayNotifier
         hidden?.WaitUntilOffScreen();
     }
 
+#if LINUX_BACKEND
+    private void OnDbusCapture(ulong keyTimeUs)
+    {
+        double? ms = KeyTimeClock.Mark(keyTimeUs);
+        FileLog.Write(ms is { } v
+            ? $"RoeSnip: D-Bus capture request (key-to-resident {v:0} ms)"
+            : "RoeSnip: D-Bus capture request (no key time)");
+        OnInstanceSignal(InstanceSignal.TriggerCapture);
+    }
+#endif
+
     private void OnInstanceSignal(InstanceSignal signal)
     {
         Dispatcher.UIThread.Post(() =>
@@ -767,6 +789,9 @@ public sealed class TrayApp : ITrayNotifier
         _exiting = true;
 
         _pipeListenerCts?.Cancel();
+#if LINUX_BACKEND
+        _residentCapture?.Dispose();
+#endif
         _hotkeyManager?.Dispose();
         DisplayChangeWatch.Stop();
 #if WINDOWS
