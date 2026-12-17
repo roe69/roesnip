@@ -68,8 +68,20 @@ public static class GifDelta
         bool allowTransparency,
         byte channelTolerance,
         byte ditherErrorFloor,
-        int lossyRunThresholdSq = 0)
+        int lossyRunThresholdSq = 0,
+        GifDitherMode ditherMode = GifDitherMode.Ordered,
+        double ditherStrength = 1.0,
+        GifDiffusionBuffers? diffusion = null)
     {
+        if (diffusion != null && ditherMode is GifDitherMode.FloydSteinberg or GifDitherMode.SierraLite)
+        {
+            ClassifyAndPaintDiffused(
+                currentPixelsBgra, lastPaintedPixelsBgra, indexScratch, canvasWidth, box, lut, paletteBgr,
+                transparentIndex, allowTransparency, channelTolerance, ditherErrorFloor, lossyRunThresholdSq,
+                ditherMode == GifDitherMode.FloydSteinberg, (float)ditherStrength, diffusion);
+            return;
+        }
+
         for (int y = box.Top; y < box.Bottom; y++)
         {
             int rowOffset = y * canvasWidth * 4;
@@ -125,7 +137,7 @@ public static class GifDelta
                 int maxChannelError = Math.Max(Math.Abs(b - pb), Math.Max(Math.Abs(g - pg), Math.Abs(r - pr)));
 
                 int finalIndex = nearest;
-                if (maxChannelError > ditherErrorFloor)
+                if (ditherMode != GifDitherMode.None && maxChannelError > ditherErrorFloor)
                 {
                     // Ordered dither: perturb the source color by a Bayer-thresholded fraction of
                     // its own quantization error (self-scaling - a barely-over-the-floor pixel gets
@@ -133,7 +145,7 @@ public static class GifDelta
                     // per-pixel threshold is reused across all three channels so the perturbation is
                     // correlated (avoids introducing color fringing that independent per-channel
                     // thresholds would).
-                    double t = (Bayer4x4[bayerRow + (x & 3)] + 0.5) / 16.0 - 0.5; // -0.46875..0.46875
+                    double t = ((Bayer4x4[bayerRow + (x & 3)] + 0.5) / 16.0 - 0.5) * ditherStrength; // +-0.47 at strength 1
                     byte db2 = ClampByte(b + t * maxChannelError);
                     byte dg2 = ClampByte(g + t * maxChannelError);
                     byte dr2 = ClampByte(r + t * maxChannelError);
@@ -154,5 +166,147 @@ public static class GifDelta
         }
     }
 
+    /// <summary>Error-diffusion twin of the main loop (same tolerance, lossy-run and baseline rules).
+    /// Serpentine scan over the box (even rows left to right, odd rows right to left). A painted pixel
+    /// whose plain nearest-colour error is within <paramref name="ditherErrorFloor"/> is mapped exactly
+    /// and passes on no error, so flat UI stays clean; otherwise the error carried in is added to its
+    /// source colour, the sum is re-quantised, and the new error (clamped, scaled by strength) goes to
+    /// the forward pixel and the next row. Error is never carried across an unchanged (transparent)
+    /// pixel or a lossy-run reuse, and whatever lands on an unchanged pixel is ignored when that pixel
+    /// is classified - diffusion only ever touches pixels painted this frame.</summary>
+    private static void ClassifyAndPaintDiffused(
+        ReadOnlySpan<byte> currentPixelsBgra,
+        byte[] lastPaintedPixelsBgra,
+        byte[] indexScratch,
+        int canvasWidth,
+        RectPhysical box,
+        GifNearestColorLut lut,
+        byte[] paletteBgr,
+        int transparentIndex,
+        bool allowTransparency,
+        byte channelTolerance,
+        byte ditherErrorFloor,
+        int lossyRunThresholdSq,
+        bool floydSteinberg,
+        float strength,
+        GifDiffusionBuffers buffers)
+    {
+        const float MaxCarry = 32f;
+        float[] cur = buffers.Current;
+        float[] next = buffers.Next;
+        Array.Clear(cur, 0, cur.Length);
+        Array.Clear(next, 0, next.Length);
+
+        for (int y = box.Top; y < box.Bottom; y++)
+        {
+            int rowOffset = y * canvasWidth * 4;
+            bool rightToLeft = ((y - box.Top) & 1) != 0;
+            int dir = rightToLeft ? -1 : 1;
+            int xStart = rightToLeft ? box.Right - 1 : box.Left;
+            int xEnd = rightToLeft ? box.Left - 1 : box.Right;
+            float carryB = 0, carryG = 0, carryR = 0;
+            int lastPaintedIndex = -1;
+
+            for (int x = xStart; x != xEnd; x += dir)
+            {
+                int po = rowOffset + x * 4;
+                byte b = currentPixelsBgra[po];
+                byte g = currentPixelsBgra[po + 1];
+                byte r = currentPixelsBgra[po + 2];
+
+                if (allowTransparency)
+                {
+                    int db = Math.Abs(b - lastPaintedPixelsBgra[po]);
+                    int dg = Math.Abs(g - lastPaintedPixelsBgra[po + 1]);
+                    int dr = Math.Abs(r - lastPaintedPixelsBgra[po + 2]);
+                    if (db <= channelTolerance && dg <= channelTolerance && dr <= channelTolerance)
+                    {
+                        indexScratch[po >> 2] = (byte)transparentIndex;
+                        carryB = carryG = carryR = 0;
+                        continue;
+                    }
+                }
+
+                int finalIndex = 0;
+                float eb = 0, eg = 0, er = 0;
+                bool reused = false;
+
+                if (lossyRunThresholdSq > 0 && lastPaintedIndex >= 0)
+                {
+                    int rpo = lastPaintedIndex * 3;
+                    if (GifColorDistance.RedmeanSquared(b, g, r, paletteBgr[rpo], paletteBgr[rpo + 1], paletteBgr[rpo + 2]) <= lossyRunThresholdSq)
+                    {
+                        finalIndex = lastPaintedIndex;
+                        reused = true;
+                    }
+                }
+
+                if (!reused)
+                {
+                    int nearest = lut.Lookup(b, g, r);
+                    int pbo = nearest * 3;
+                    int maxChannelError = Math.Max(Math.Abs(b - paletteBgr[pbo]),
+                        Math.Max(Math.Abs(g - paletteBgr[pbo + 1]), Math.Abs(r - paletteBgr[pbo + 2])));
+                    finalIndex = nearest;
+                    if (maxChannelError > ditherErrorFloor)
+                    {
+                        int ei = (x + 1) * 3;
+                        float vb = Math.Clamp(b + carryB + cur[ei], 0f, 255f);
+                        float vg = Math.Clamp(g + carryG + cur[ei + 1], 0f, 255f);
+                        float vr = Math.Clamp(r + carryR + cur[ei + 2], 0f, 255f);
+                        finalIndex = lut.Lookup((byte)(vb + 0.5f), (byte)(vg + 0.5f), (byte)(vr + 0.5f));
+                        int fo = finalIndex * 3;
+                        eb = Math.Clamp(vb - paletteBgr[fo], -MaxCarry, MaxCarry) * strength;
+                        eg = Math.Clamp(vg - paletteBgr[fo + 1], -MaxCarry, MaxCarry) * strength;
+                        er = Math.Clamp(vr - paletteBgr[fo + 2], -MaxCarry, MaxCarry) * strength;
+                    }
+                }
+
+                indexScratch[po >> 2] = (byte)finalIndex;
+                lastPaintedPixelsBgra[po] = b;
+                lastPaintedPixelsBgra[po + 1] = g;
+                lastPaintedPixelsBgra[po + 2] = r;
+                lastPaintedPixelsBgra[po + 3] = 255;
+                lastPaintedIndex = finalIndex;
+
+                // Distribute: forward pixel via the running carry, the row below via the buffer
+                // (slot x+1 because the buffers are padded by one pixel each side).
+                int back = (x - dir + 1) * 3;
+                int below = (x + 1) * 3;
+                if (floydSteinberg)
+                {
+                    int fwd = (x + dir + 1) * 3;
+                    carryB = eb * (7f / 16f); carryG = eg * (7f / 16f); carryR = er * (7f / 16f);
+                    next[back] += eb * (3f / 16f); next[back + 1] += eg * (3f / 16f); next[back + 2] += er * (3f / 16f);
+                    next[below] += eb * (5f / 16f); next[below + 1] += eg * (5f / 16f); next[below + 2] += er * (5f / 16f);
+                    next[fwd] += eb * (1f / 16f); next[fwd + 1] += eg * (1f / 16f); next[fwd + 2] += er * (1f / 16f);
+                }
+                else
+                {
+                    carryB = eb * 0.5f; carryG = eg * 0.5f; carryR = er * 0.5f;
+                    next[back] += eb * 0.25f; next[back + 1] += eg * 0.25f; next[back + 2] += er * 0.25f;
+                    next[below] += eb * 0.25f; next[below + 1] += eg * 0.25f; next[below + 2] += er * 0.25f;
+                }
+            }
+
+            (cur, next) = (next, cur);
+            Array.Clear(next, 0, next.Length);
+        }
+    }
+
     private static byte ClampByte(double v) => (byte)Math.Clamp(Math.Round(v), 0, 255);
+}
+
+/// <summary>Reusable row buffers for the error-diffusion dither (two rows of B,G,R float error, padded one
+/// pixel each side), allocated once per encoder. Only the encoder thread touches them.</summary>
+public sealed class GifDiffusionBuffers
+{
+    public float[] Current { get; private set; }
+    public float[] Next { get; private set; }
+
+    public GifDiffusionBuffers(int canvasWidth)
+    {
+        Current = new float[(canvasWidth + 2) * 3];
+        Next = new float[(canvasWidth + 2) * 3];
+    }
 }

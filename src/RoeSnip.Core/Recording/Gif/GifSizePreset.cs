@@ -124,10 +124,11 @@ public enum GifSizePreset { Max, Quality, Balanced, Compact, Minimal }
 /// to these exact blended numbers - see that class's own doc comment.</summary>
 public static class GifSizePresets
 {
-    /// <summary>Today's shipped GifEncoder defaults, unchanged - byte-identical output to every
-    /// GIF recorded before this preset scheme existed. Balanced/Compact/Minimal are a strict
-    /// shrink from these numbers; Max is the one tier ABOVE Quality - see its own doc comment below
-    /// for the honest framing of what "lossless" means for a palette-limited format.</summary>
+    /// <summary>Per-tier encoder options. Quality keeps the historical tolerance/palette numbers and,
+    /// like Max, now diffuses dither error (SierraLite 0.8) instead of the Bayer pattern; Quality also
+    /// seeds palettes from the previous frame. Balanced/Compact/Minimal are a strict shrink from
+    /// these numbers (ordered dither, fresh palettes); Max is the one tier ABOVE Quality - see its own
+    /// doc comment below for the honest framing of what "lossless" means for a palette-limited format.</summary>
     public static GifEncoderOptions ForPreset(GifSizePreset preset) => preset switch
     {
         // As lossless as GIF gets: pixel-exact deltas (ChannelTolerance 0 - a change of even one
@@ -146,12 +147,22 @@ public static class GifSizePresets
         GifSizePreset.Max => new GifEncoderOptions(
             ChannelTolerance: 0,
             PaletteReuseErrorThreshold: 0,
-            MaxPaletteColors: 255),
+            MaxPaletteColors: 255,
+            // Error diffusion instead of the Bayer crosshatch on gradients (gated by the dither floor,
+            // so exact UI colours stay undithered). No StablePalette: Max keeps fresh exact palettes.
+            DitherMode: GifDitherMode.SierraLite,
+            DitherStrength: 0.8),
 
+        // Quality additionally seeds each new palette from the previous one (less colour shimmer
+        // between frames) and diffuses error like Max. Smaller tiers keep ordered dither and fresh
+        // octree palettes: their size calibration (GifSizeBenchmarkTests) was made with those.
         GifSizePreset.Quality => new GifEncoderOptions(
             ChannelTolerance: 4,
             PaletteReuseErrorThreshold: 4,
-            MaxPaletteColors: 255),
+            MaxPaletteColors: 255,
+            DitherMode: GifDitherMode.SierraLite,
+            DitherStrength: 0.8,
+            StablePalette: true),
 
         // LossyRunThresholdSq 1,500 (RETUNED 2026-07-13, was 90,000 - see this class's own doc
         // comment for the full before/after table and why): sqrt(1500) is a redmean-squared distance
