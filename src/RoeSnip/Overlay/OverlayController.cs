@@ -1380,6 +1380,7 @@ public static class OverlayController
         /// write happens back there via WriteJxr.</summary>
         private void Record(RecordingFormat format)
         {
+            RoeSnip.Core.Recording.RecordLatency.Begin();
             if (_spanningVirtual is { } spanningRect && _spanningPrimaryWindow is { } primary)
             {
                 RecordSpanning(spanningRect, primary, format);
@@ -1417,6 +1418,7 @@ public static class OverlayController
                 SaveHdrRequested: false,
                 RecordingRequested: new RecordingRequest(format));
 
+            RoeSnip.Core.Recording.RecordLatency.Mark("render");
             Finish(result);
         }
 
@@ -1478,6 +1480,7 @@ public static class OverlayController
                 SaveHdrRequested: false,
                 RecordingRequested: new RecordingRequest(format));
 
+            RoeSnip.Core.Recording.RecordLatency.Mark("render");
             Finish(result);
         }
 
