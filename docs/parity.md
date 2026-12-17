@@ -2239,3 +2239,12 @@ because a correct implementation needs live hardware this repo cannot exercise.
   Windows (WPF and Avalonia-win) get WM_MOUSEMOVE at full rate: no change. macOS: not changed, no
   throttling measured there (unverified; NSEvent.mouseLocation per frame is the fallback if a Mac
   shows a low `moves` rate in the drag log).
+- [x] 47-screen-access-wait (code landed, not built or run on any OS): Linux Wayland only. A user's
+  capture waits up to 12 s for a screencast open in flight (silent restore or share dialog) instead of
+  failing at 3 s, with a "Waiting for screen access" toast after 700 ms
+  (`Core/Capture/ScreenAccessWait.cs`, `ScreenCastSession.Acquire`). The startup restore from the token
+  never shows a dialog: no answer in 5 s cancels the portal request (Request.Close), keeps the token,
+  retries once after 3 s, then stays closed until a user capture opens it; a resident that replaced
+  another waits 3 s before its first restore and the session is closed on exit. Windows (WPF and
+  Avalonia) and macOS have no screen-share portal (WDA / WGC and ScreenCaptureKit permission come from
+  the OS without a per-session dialog): nothing to port.

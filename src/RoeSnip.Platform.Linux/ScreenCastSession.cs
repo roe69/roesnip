@@ -8,6 +8,18 @@ namespace RoeSnip.Platform.Linux;
 /// <summary>App-facing entry for a monitor change (the session class is internal).</summary>
 public static class ScreenCastMonitorWatch
 {
+    /// <summary>Exit: closes the screencast session so the next resident restores cleanly.</summary>
+    public static void CloseForExit()
+    {
+        if (ScreenCastSession.IsWaylandSession) ScreenCastSession.Snapshot.CloseForExit();
+    }
+
+    /// <summary>This process replaced a running resident (its first restore waits for that session to go).</summary>
+    public static void NoteTookOver()
+    {
+        if (ScreenCastSession.IsWaylandSession) ScreenCastSession.Snapshot.NoteTookOver();
+    }
+
     /// <summary>Wayland only; see <see cref="ScreenCastSession.NoteMonitorsChanged"/>.</summary>
     public static void NoteMonitorsChanged()
     {
@@ -66,6 +78,8 @@ internal sealed class ScreenCastSession
     private bool _dialogRequested;     // Settings' "Allow instant capture" was pressed this process
     private int _notAllowedLogged;
     private int _generation; // bumped by Close(); an open finishing under an older one is dropped
+    private bool _silentGaveUp; // the startup restore went unanswered twice; no dialog opened, a user capture opens it
+    private bool _tookOver;     // this process replaced another resident (see NoteTookOver)
 
     private ScreenCastSession(string purpose, uint cursorMode, bool startAllStreams, bool needsPermission)
     {
@@ -156,6 +170,7 @@ internal sealed class ScreenCastSession
                 return Task.FromResult(ScreenShareRequestResult.Unsupported);
             }
             _dialogRequested = true;
+            _silentGaveUp = false;
             _deniedReason = null;
             _lastFailure = null;
             _retryAfterTick = 0;
@@ -210,22 +225,59 @@ internal sealed class ScreenCastSession
                     reason = _lastFailure;
                     return null;
                 }
-                _opening = StartOpenLocked();
+                if (_silentGaveUp && CaptureContext.IsBackground)
+                {
+                    reason = "the silent restore got no answer; the next user capture opens the screencast";
+                    return null;
+                }
+                _opening = StartOpenLocked(silent: CaptureContext.IsBackground && HasSavedToken);
             }
             task = _opening;
         }
 
-        if (!task.Wait(wait))
+        // A user's capture waits for the open in flight; the toast follows once it takes a while.
+        bool background = CaptureContext.IsBackground;
+        var deadline = Stopwatch.StartNew();
+        bool toasted = false;
+        while (true)
         {
-            reason = "screencast is still opening (share dialog waiting for an answer?)";
-            return null;
+            var slice = toasted ? wait - deadline.Elapsed : ScreenAccessWait.FirstSlice(wait);
+            if (slice < TimeSpan.Zero) slice = TimeSpan.Zero;
+            if (!task.Wait(slice))
+            {
+                if (!toasted && ScreenAccessWait.ShouldToast(wait, background))
+                {
+                    toasted = true;
+                    FileLog.Write("RoeSnip: capture waits for the screencast to open; asking for screen access");
+                    try { ScreenAccessWait.RaiseWaiting(); } catch { /* the toast is cosmetic */ }
+                    continue;
+                }
+                reason = "screencast is still opening (share dialog waiting for an answer?)";
+                return null;
+            }
+            Live? result = task.Result;
+            lock (_gate)
+            {
+                // The startup restore gave up silently: this user's capture opens it (a dialog is allowed).
+                // Another monitor's thread may already have started that reopen: join it.
+                if (result is null && !background && _unsupportedReason is null && _deniedReason is null
+                    && (_silentGaveUp || (_opening is not null && !ReferenceEquals(_opening, task))))
+                {
+                    if (_silentGaveUp)
+                    {
+                        _silentGaveUp = false;
+                        if (_opening is null || _opening.IsCompleted) _opening = StartOpenLocked();
+                    }
+                    task = _opening!;
+                    toasted = true; // the dialog may show: the toast is wanted now
+                    FileLog.Write("RoeSnip: capture reopens the screencast after the silent restore gave up");
+                    try { ScreenAccessWait.RaiseWaiting(); } catch { }
+                    continue;
+                }
+                reason = result is null ? (_unsupportedReason ?? _deniedReason ?? _lastFailure ?? "screencast open failed") : "";
+            }
+            return result;
         }
-        Live? result = task.Result;
-        lock (_gate)
-        {
-            reason = result is null ? (_unsupportedReason ?? _deniedReason ?? _lastFailure ?? "screencast open failed") : "";
-        }
-        return result;
     }
 
     /// <summary>Starts an open in the background if nothing is live or opening (warmup, or after a
@@ -238,8 +290,32 @@ internal sealed class ScreenCastSession
             if (_opening is { IsCompleted: false }) return;
             if (_lastFailure is not null && Environment.TickCount64 < _retryAfterTick) return;
             if (NotAllowedLocked()) return;
-            _opening = StartOpenLocked();
+            if (_silentGaveUp) return; // the next user capture opens it
+            _opening = StartOpenLocked(silent: HasSavedToken);
         }
+    }
+
+    /// <summary>A replacing resident took the lock from another one: its restore waits one retry
+    /// delay first, so the previous holder's session is gone when the token is used.</summary>
+    public void NoteTookOver()
+    {
+        _tookOver = true;
+        FileLog.Write("RoeSnip: took over from a previous resident; the first screencast restore waits for its session to go");
+    }
+
+    /// <summary>Exit: closes the session now (bounded), so a replacing resident restores from a clean slate.</summary>
+    public void CloseForExit()
+    {
+        Live? live;
+        lock (_gate)
+        {
+            _generation++;
+            live = _live;
+            _live = null;
+        }
+        if (live is null) return;
+        FileLog.Write($"RoeSnip: screencast {_purpose} session closing (exit)");
+        try { live.Dispose(); } catch { /* process is leaving */ }
     }
 
     /// <summary>A capture found no stream for a monitor (hotplug, or the user shared fewer
@@ -334,17 +410,32 @@ internal sealed class ScreenCastSession
         _ = Task.Run(live.Dispose);
     }
 
-    private Task<Live?> StartOpenLocked(string? topologySignature = null)
+    private Task<Live?> StartOpenLocked(string? topologySignature = null, bool silent = false)
     {
         _lastOpenStartTick = Environment.TickCount64;
         bool forceDialog = _forceDialogNext;
         _forceDialogNext = false;
+        silent &= !forceDialog;
         int generation = _generation;
         return Task.Run(async () =>
         {
             try
             {
-                var live = await OpenAsync(forceDialog, topologySignature).ConfigureAwait(false);
+                Live live;
+                if (silent)
+                {
+                    var silentLive = await OpenSilentAsync(topologySignature).ConfigureAwait(false);
+                    if (silentLive is null)
+                    {
+                        lock (_gate) { _silentGaveUp = true; }
+                        return null; // no failure state: the next user capture opens it
+                    }
+                    live = silentLive;
+                }
+                else
+                {
+                    live = await OpenAsync(forceDialog, topologySignature, DialogTimeout).ConfigureAwait(false);
+                }
                 live.Died += OnLiveDied;
                 lock (_gate)
                 {
@@ -398,8 +489,41 @@ internal sealed class ScreenCastSession
         // Silent with a saved token; the snapshot stream is the capture path, so get it back now.
         if (reopen && HasSavedToken) OpenInBackground();
     }
+    /// <summary>A background restore from the saved token: it must never leave a dialog behind. A
+    /// restore answers in under a second; when Start gets no answer within
+    /// <see cref="ScreenAccessWait.RestoreAnswerBound"/> the request is cancelled (the dialog goes
+    /// away), the token stays, and one retry follows after a pause. Null = gave up.</summary>
+    private async Task<Live?> OpenSilentAsync(string? topologySignature)
+    {
+        if (_tookOver)
+        {
+            _tookOver = false;
+            await Task.Delay(ScreenAccessWait.RestoreRetryDelay).ConfigureAwait(false);
+        }
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await OpenAsync(false, topologySignature, ScreenAccessWait.RestoreAnswerBound).ConfigureAwait(false);
+            }
+            catch (PortalTimeoutException ex) when (ex.Message.StartsWith("Start ", StringComparison.Ordinal))
+            {
+                var next = ScreenAccessWait.NextRestoreStep(attempt, false);
+                if (next == ScreenAccessWait.RestoreStep.RetryAfterDelay)
+                {
+                    FileLog.Write($"RoeSnip: screencast restore unanswered after {ScreenAccessWait.RestoreAnswerBound.TotalSeconds:F0} s; " +
+                        $"cancelled the request, retrying in {ScreenAccessWait.RestoreRetryDelay.TotalSeconds:F0} s");
+                    await Task.Delay(ScreenAccessWait.RestoreRetryDelay).ConfigureAwait(false);
+                    continue;
+                }
+                FileLog.Write($"RoeSnip: screencast restore unanswered again after {ScreenAccessWait.RestoreAnswerBound.TotalSeconds:F0} s; " +
+                    "cancelled, staying closed until a capture opens it (the token is kept)");
+                return null;
+            }
+        }
+    }
 
-    private async Task<Live> OpenAsync(bool forceDialog, string? topologySignature)
+    private async Task<Live> OpenAsync(bool forceDialog, string? topologySignature, TimeSpan startTimeout)
     {
         var watch = Stopwatch.StartNew();
         // Frames come from our own libpipewire readers; the gst pipewiresrc pipeline is only their
@@ -495,7 +619,7 @@ internal sealed class ScreenCastSession
             // no longer honours just brings up its dialog (prefilled), whose answer saves a new one.
             IDictionary<string, object> started = await ScreenCastPortal.RequestAsync(connection, sender, "Start",
                 token => portal.StartAsync(sessionPath, "", new Dictionary<string, object> { ["handle_token"] = token }),
-                DialogTimeout).ConfigureAwait(false);
+                startTimeout).ConfigureAwait(false);
 
             var geometries = ScreenCastPortal.ParseStreams(started.TryGetValue("streams", out var sv) ? sv : null);
             if (geometries.Count == 0)

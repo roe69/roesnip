@@ -15,8 +15,6 @@ namespace RoeSnip.Platform.Linux;
 /// Every failure is a transient <see cref="CaptureException"/>, never memoized.</summary>
 public sealed class ScreenCastCapturer : IScreenCapturer
 {
-    private static readonly TimeSpan WaitWithToken = TimeSpan.FromSeconds(3);
-    private static readonly TimeSpan WaitForDialog = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan FirstFrameWait = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan CaptureLinger = TimeSpan.FromMilliseconds(1500);
     private static int s_sizeNoteLogged;
@@ -53,15 +51,15 @@ public sealed class ScreenCastCapturer : IScreenCapturer
     public CapturedFrame Capture(MonitorInfo monitor)
     {
         var session = ScreenCastSession.Snapshot;
-        // A background (warmup) capture starts the open but does not sit on the share dialog.
-        bool hasToken = session.HasSavedToken;
-        var wait = hasToken ? WaitWithToken : CaptureContext.IsBackground ? TimeSpan.Zero : WaitForDialog;
-        var live = session.Acquire(wait, out string reason);
+        // A background (warmup) capture starts the open but does not sit on it; a user's capture
+        // waits for an open in flight (silent restore or share dialog) instead of failing.
+        var live = session.Acquire(ScreenAccessWait.BoundFor(CaptureContext.IsBackground), out string reason);
         if (live is null)
         {
             throw new CaptureException("screencast unavailable: " + reason);
         }
 
+        ScreenAccessWait.BeforeFrameRead(); // the waiting toast must not be in the picture
         var monitors = _enumerateMonitors();
         var geometry = live.StreamFor(monitor, monitors);
         if (geometry is null)
