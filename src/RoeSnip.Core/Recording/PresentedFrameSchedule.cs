@@ -7,7 +7,8 @@ namespace RoeSnip.Core.Recording;
 /// it counts region content changes, else stream frames. <see cref="ContentKnown"/> false = the
 /// source reports no region-change signal.</summary>
 public readonly record struct SourcePacing(int FramesSeen, double IntervalMs, int LockN, int Gaps,
-    int ContentChanges = 0, double ContentIntervalMs = 0, LockBasis Basis = LockBasis.None, bool ContentKnown = false);
+    int ContentChanges = 0, double ContentIntervalMs = 0, LockBasis Basis = LockBasis.None, bool ContentKnown = false,
+    int GridPicks = 0, int GridEarly = 0, int GridLate = 0);
 
 /// <summary>Picks recording frames and stamps them on the SOURCE's presentation clock (compositor
 /// pts: mutter Header meta, WGC SystemRelativeTime, scksnap arrival), never the poll or callback time.
@@ -30,13 +31,23 @@ public readonly record struct SourcePacing(int FramesSeen, double IntervalMs, in
 /// change is never taken while the content signal is known (it would only take the slot of the
 /// change after it).
 ///
+/// Locked output is a fixed grid anchored to the source's phase: anchor + k * N * interval (anchor =
+/// the frame that started the lock; the step snaps to the target interval when within 1%). Each
+/// output is the frame nearest a grid point (stream: the first frame at or after grid - T/2, so a
+/// missing frame is taken one beat late; never more than half a step away, else the point is a
+/// hole the previous frame fills) and is stamped with the GRID time, so the file is constant frame
+/// rate and never drifts. The grid is rebuilt when N or the fitted interval changes, after a
+/// pause, an off-grid take or a 2 s source hole. On-phase picks nudge the grid's pts anchor so a
+/// slightly wrong fit cannot walk off the source phase; the stamps follow only once it has moved
+/// step/8 (a 59.94 Hz source on a 60 fps grid), so audio stays in sync.
+///
 /// No steady cadence (typing, bursts): a time grid on the same clock - a due time advanced by the
 /// interval per taken frame, a frame up to 1/8 interval early counts as due. In every mode an
 /// emitted interval is at least half the target interval. The newest frame is taken once nothing
 /// newer came for a whole output interval (motion stopped: the final state is not lost), stamped no
 /// earlier than that half interval after the last.
 ///
-/// Stamps are pts + offset, the offset fixed when the take starts or resumes (<see cref="Restart"/>)
+/// Unlocked stamps are pts + offset, the offset fixed when the take starts or resumes (<see cref="Restart"/>)
 /// so the first frame lands on "now" and every later interval is the exact pts gap (content lock:
 /// the pts of the change the frame shows). Unknown pts (0) stamps now; a pts that would land over an
 /// interval in the future or before the last stamp stamps now and re-bases the offset. Stamps
@@ -72,6 +83,18 @@ public struct PresentedFrameSchedule
     private long _contentAnchor;  // pts of the change the last taken frame showed, 0 = none
     private int _anchorChanges;   // _changes when the last frame was taken
     private uint _unchangedBits;  // last 32 frames with a signal, 1 = region unchanged
+    private bool _gridValid;
+    private LockBasis _gridBasis;
+    private int _gridN;
+    private long _gridBase;       // basis interval the grid was built on
+    private long _gridStep;       // N * basis interval, or the target interval when within 1%
+    private long _gridPts;        // pts of grid point 0 (nudged toward on-phase picks)
+    private long _gridStamp;      // stamp of grid point 0
+    private long _gridK;          // last grid point taken
+    private int _gridPicks;
+    private int _gridEarly;
+    private int _gridLate;
+    private long _gridDrift;      // pts anchor movement not yet applied to the stamps
 
     /// <param name="tickFrequency">Ticks per second of the clock both the presented and the now
     /// ticks are on (Stopwatch.Frequency in production).</param>
@@ -103,6 +126,18 @@ public struct PresentedFrameSchedule
         _contentAnchor = 0;
         _anchorChanges = 0;
         _unchangedBits = 0;
+        _gridValid = false;
+        _gridBasis = LockBasis.None;
+        _gridN = 0;
+        _gridBase = 0;
+        _gridStep = 0;
+        _gridPts = 0;
+        _gridStamp = 0;
+        _gridK = 0;
+        _gridPicks = 0;
+        _gridEarly = 0;
+        _gridLate = 0;
+        _gridDrift = 0;
     }
 
     public readonly long IntervalTicks => _interval;
@@ -119,7 +154,7 @@ public struct PresentedFrameSchedule
     public readonly LockBasis Basis => _basis;
 
     public readonly SourcePacing Pacing => new(_seen, SourceIntervalTicks * 1000.0 / _freq, _lockN, _gaps,
-        _changes, ContentIntervalTicks * 1000.0 / _freq, _basis, _contentKnown);
+        _changes, ContentIntervalTicks * 1000.0 / _freq, _basis, _contentKnown, _gridPicks, _gridEarly, _gridLate);
 
     /// <summary>Ticks between taken frames: N basis intervals when locked, else the target interval.</summary>
     public readonly long OutputIntervalTicks => _basis switch
@@ -139,6 +174,10 @@ public struct PresentedFrameSchedule
             if (_basis == LockBasis.Content)
             {
                 return _contentAnchor > 0 ? _contentAnchor + _lockN * _content.Interval - _content.Interval / 2 : 0;
+            }
+            if (_gridValid && _basis == LockBasis.Stream)
+            {
+                return _gridPts + (_gridK + 1) * _gridStep - _gridBase / 2;
             }
             if (_basis == LockBasis.Stream && _anchor > 0)
             {
@@ -160,6 +199,7 @@ public struct PresentedFrameSchedule
             if (presentedTicks <= _lastObserved) return;
             frames = Math.Max(1, frames);
             long span = presentedTicks - _lastObserved;
+            if (span > 2 * _freq) _gridValid = false; // a long hole: the phase may have changed
             long t = _stream.Interval;
             // A steady stream that presented (or showed us) nothing for over 1.5 intervals.
             if (_stream.Steady && t > 0 && span * 2 > (2L * frames + 1) * t) _gaps++;
@@ -198,6 +238,18 @@ public struct PresentedFrameSchedule
     }
 
     private void UpdateLock()
+    {
+        ComputeLock();
+        if (!_gridValid) return;
+        long basis = _basis == LockBasis.Content ? _content.Interval : _stream.Interval;
+        long pct = _basis == LockBasis.Content ? 10 : 5; // fits wander a little: only a real change rebuilds
+        if (_basis != _gridBasis || _lockN != _gridN || Math.Abs(basis - _gridBase) * 100 > _gridBase * pct)
+        {
+            _gridValid = false;
+        }
+    }
+
+    private void ComputeLock()
     {
         long t = _stream.Interval;
         long tc = _content.Interval;
@@ -269,6 +321,11 @@ public struct PresentedFrameSchedule
         {
             return true; // nothing newer for a whole output interval: motion stopped, keep the last state
         }
+        if (_gridValid && _basis == LockBasis.Stream && presentedTicks > 0)
+        {
+            long k = GridSlot(presentedTicks);
+            return k > _gridK && presentedTicks >= _gridPts + k * _gridStep - _gridBase / 2;
+        }
         long stamp = Stamp(presentedTicks, nowTicks, out _);
         if (stamp < minStamp) return false;
         if (_basis == LockBasis.Stream && _anchor > 0 && presentedTicks > _anchor)
@@ -291,8 +348,16 @@ public struct PresentedFrameSchedule
         long stamp;
         bool valid;
         bool wasStarted = _started;
-        if (!_started)
+        bool onGrid = _gridValid && _started && sourceFrame && shown > 0 && _basis == _gridBasis && _lockN == _gridN
+            && Math.Abs(_gridStamp + GridSlot(shown) * _gridStep - (shown + _offset)) <= 2 * _gridStep + _interval;
+        if (onGrid)
         {
+            stamp = GridTake(shown);
+            valid = true;
+        }
+        else if (!_started)
+        {
+            _gridValid = false;
             valid = shown > 0;
             if (valid) _offset = nowTicks - shown;
             stamp = nowTicks;
@@ -300,6 +365,7 @@ public struct PresentedFrameSchedule
         }
         else
         {
+            _gridValid = false;
             stamp = Stamp(shown, nowTicks, out valid);
             if (!valid && shown > 0)
             {
@@ -307,7 +373,7 @@ public struct PresentedFrameSchedule
                 valid = true;
             }
         }
-        if (_lastStamp != long.MinValue)
+        if (!onGrid && _lastStamp != long.MinValue)
         {
             stamp = Math.Max(stamp, wasStarted ? _lastStamp + _interval / 2 : _lastStamp + 1);
         }
@@ -325,9 +391,59 @@ public struct PresentedFrameSchedule
             LockBasis.Content when tc > 0 => stamp + _lockN * tc - tc / 2,
             _ => wasStarted ? Math.Max(_nextDue + _interval, stamp + _interval / 2) : stamp + _interval,
         };
+        if (!onGrid && valid && sourceFrame && shown > 0 && _lockN > 0)
+        {
+            long basis = _basis == LockBasis.Content ? tc : t;
+            if (basis > 0)
+            {
+                long raw = _lockN * basis;
+                _gridValid = true;
+                _gridBasis = _basis;
+                _gridN = _lockN;
+                _gridBase = basis;
+                _gridStep = Math.Abs(raw - _interval) * 100 <= _interval ? _interval : raw;
+                _gridPts = shown;
+                _gridStamp = stamp;
+                _gridK = 0;
+                _gridDrift = 0;
+            }
+        }
         _lastStamp = stamp;
         _started = true;
         return stamp;
+    }
+
+    /// <summary>Grid point nearest <paramref name="pts"/>; a tie goes to the earlier point (the late pick).</summary>
+    private readonly long GridSlot(long pts)
+    {
+        long d = pts - _gridPts;
+        long half = _gridStep / 2;
+        return d >= 0 ? (d + half - 1) / _gridStep : -((-d + half) / _gridStep);
+    }
+
+    /// <summary>Takes the grid point of <paramref name="pts"/> (never one already taken), returns its stamp.</summary>
+    private long GridTake(long pts)
+    {
+        long k = Math.Max(GridSlot(pts), _gridK + 1);
+        long r = pts - (_gridPts + k * _gridStep);
+        long half = _gridBase / 2;
+        if (r < -half) _gridEarly++;
+        else if (r > half) _gridLate++;
+        else
+        {
+            // Follow the source phase; once it has walked step/8 from where the stamps assume it
+            // (a 59.94 Hz source on a 60 fps grid), shift the stamps too so audio stays in sync.
+            _gridPts += r / 4;
+            _gridDrift += r / 4;
+            if (Math.Abs(_gridDrift) > _gridStep / 8)
+            {
+                _gridStamp += _gridDrift;
+                _gridDrift = 0;
+            }
+        }
+        _gridPicks++;
+        _gridK = k;
+        return _gridStamp + k * _gridStep;
     }
 
     /// <summary>The next accepted frame is stamped "now" (call while paused: content presented
