@@ -71,7 +71,7 @@ public sealed record OverlayResult(
 /// <summary>Settings data shape (docs/architecture.md). Persistence (JSON load/save, fail-closed-on-unreadable)
 /// is WP-C's job in App/Settings.cs; this record is the pure shape so WP-A's composition root and
 /// WP-B's overlay can reference it without depending on WP-C's persistence file.</summary>
-public sealed record RoeSnipSettings
+public sealed record RoeSnipSettings : RoeSnip.Core.Recording.IRecordingOptionSettings
 {
     public int SchemaVersion { get; init; } = 1;
     public uint HotkeyModifiers { get; init; } = 0;              // MOD_* flags (0 = PrintScreen alone)
@@ -227,6 +227,22 @@ public sealed record RoeSnipSettings
     /// code for.</summary>
     public string UpdateCheckFrequency { get; init; } = "Hourly";
 
+    // ---------- Advanced recording options (Settings > Recording); see RecordingOptions ----------
+    public string RecRateControl { get; init; } = "Auto";   // Auto | ConstantQuality | Bitrate
+    public int RecQuality { get; init; } = 20;              // 1 best .. 51 worst
+    public int RecBitrateKbps { get; init; } = 16000;
+    public string RecEncoder { get; init; } = "Auto";       // Auto | Hardware | Software
+    public double RecKeyframeSeconds { get; init; } = 2.0;
+    public int RecAudioBitrateKbps { get; init; } = 160;
+    public int RecScalePercent { get; init; } = 100;
+    public bool RecShowCursor { get; init; } = true;
+    public int RecCountdownSeconds { get; init; } = 0;
+    public int RecMaxDurationSeconds { get; init; } = 0;    // 0 = no limit
+    public int RecGifColors { get; init; } = 0;             // 0 = the size tier's own
+    public string RecGifDither { get; init; } = "Auto";     // Auto | None | Ordered | FloydSteinberg | SierraLite
+    public int RecGifDitherStrength { get; init; } = 80;
+    public int RecGifLoopCount { get; init; } = 0;          // NETSCAPE count, 0 = forever
+
     public static RoeSnipSettings Default { get; } = new();
 
     private static string DefaultSaveDirectory() =>
@@ -341,6 +357,9 @@ public static class AppComposition
 {
     // Set by App/Settings.cs (WP-C). Null => RoeSnipSettings.Default is used everywhere.
     public static Func<RoeSnipSettings>? LoadSettings { get; set; }
+
+    // Set by App/TrayApp.cs. Opens Settings scrolled to the Recording section (recording panel "More options").
+    public static Action? OpenRecordingSettings { get; set; }
 
     // Set by Overlay/OverlayController.cs (WP-B). The trailing ITrayNotifier? (Sharing/* subsystem
     // addition) is what OverlaySession.ShareCurrentSelection uses to surface the toolbar Share

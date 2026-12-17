@@ -31,7 +31,7 @@
              content decides the height and this only starts scrolling on a screen too short to show
              it all. A fixed pixel cap hid the Sharing section on a 1440p desktop with room to spare.
              The window title bar already reads "RoeSnip Settings", so no in-window title repeats it. -->
-        <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto">
+        <ScrollViewer x:Name="MainScroll" Grid.Row="0" VerticalScrollBarVisibility="Auto">
             <StackPanel Margin="18,16,18,4">
                 <!-- Capture -->
                 <TextBlock Text="Capture" Style="{StaticResource SectionHeaderStyle}"/>
@@ -125,6 +125,152 @@
                                    Text="Upload sends the snip to your default share provider. Esc cancels a change."
                                    FontSize="11" TextWrapping="Wrap" Foreground="{StaticResource RlTextMutedBrush}"/>
                     </Grid>
+                </Border>
+
+                <!-- Recording: advanced MP4 / GIF options (RoeSnip.Core.Recording.RecordingOptions); always visible -->
+                <TextBlock x:Name="RecordingHeader" Text="Recording" Style="{StaticResource SectionHeaderStyle}"/>
+                <Border Style="{StaticResource SectionCardStyle}" Margin="0,0,0,14">
+                    <StackPanel>
+                        <TextBlock Text="MP4" FontWeight="SemiBold" Foreground="{StaticResource RlTextPrimaryBrush}" Margin="0,0,0,8"/>
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="130"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                            <TextBlock Text="Quality mode" VerticalAlignment="Center" Foreground="{StaticResource RlTextPrimaryBrush}"/>
+                            <ComboBox x:Name="RecRateControlCombo" Grid.Column="1" SelectionChanged="RecRateControlCombo_SelectionChanged">
+                                <ComboBoxItem Tag="Auto" Content="Auto by size tier"/>
+                                <ComboBoxItem Tag="ConstantQuality" Content="Constant quality"/>
+                                <ComboBoxItem Tag="Bitrate" Content="Bitrate"/>
+                            </ComboBox>
+                        </Grid>
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="130"/><ColumnDefinition Width="*"/><ColumnDefinition Width="28"/></Grid.ColumnDefinitions>
+                            <TextBlock Text="Quality" VerticalAlignment="Center" Foreground="{StaticResource RlTextPrimaryBrush}"/>
+                            <StackPanel Grid.Column="1">
+                                <Slider x:Name="RecQualitySlider" Minimum="1" Maximum="51" TickFrequency="1" IsSnapToTickEnabled="True"
+                                        ValueChanged="RecQualitySlider_ValueChanged"/>
+                                <Grid>
+                                    <TextBlock Text="&lt;- higher quality" FontSize="11" Foreground="{StaticResource RlTextMutedBrush}"/>
+                                    <TextBlock Text="smaller file -&gt;" FontSize="11" HorizontalAlignment="Right" Foreground="{StaticResource RlTextMutedBrush}"/>
+                                </Grid>
+                            </StackPanel>
+                            <TextBlock x:Name="RecQualityValue" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Top"
+                                       Foreground="{StaticResource RlTextMutedBrush}"/>
+                        </Grid>
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="130"/><ColumnDefinition Width="90"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                            <TextBlock Text="Bitrate" VerticalAlignment="Center" Foreground="{StaticResource RlTextPrimaryBrush}"/>
+                            <TextBox x:Name="RecBitrateBox" Grid.Column="1"/>
+                            <TextBlock Grid.Column="2" Text="Mbps" Margin="8,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource RlTextMutedBrush}"/>
+                        </Grid>
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="130"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                            <TextBlock Text="Encoder" VerticalAlignment="Center" Foreground="{StaticResource RlTextPrimaryBrush}"/>
+                            <ComboBox x:Name="RecEncoderCombo" Grid.Column="1">
+                                <ComboBoxItem Tag="Auto" Content="Auto"/>
+                                <ComboBoxItem Tag="Hardware" Content="Hardware"/>
+                                <ComboBoxItem Tag="Software" Content="Software"/>
+                            </ComboBox>
+                        </Grid>
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="130"/><ColumnDefinition Width="90"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                            <TextBlock Text="Keyframe every" VerticalAlignment="Center" Foreground="{StaticResource RlTextPrimaryBrush}"/>
+                            <TextBox x:Name="RecKeyframeBox" Grid.Column="1"/>
+                            <TextBlock Grid.Column="2" Text="s" Margin="8,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource RlTextMutedBrush}"/>
+                        </Grid>
+                        <Grid>
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="130"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                            <TextBlock Text="Audio bitrate" VerticalAlignment="Center" Foreground="{StaticResource RlTextPrimaryBrush}"/>
+                            <ComboBox x:Name="RecAudioCombo" Grid.Column="1">
+                                <ComboBoxItem Tag="96" Content="96 kbps"/>
+                                <ComboBoxItem Tag="128" Content="128 kbps"/>
+                                <ComboBoxItem Tag="160" Content="160 kbps"/>
+                                <ComboBoxItem Tag="192" Content="192 kbps"/>
+                                <ComboBoxItem Tag="256" Content="256 kbps"/>
+                                <ComboBoxItem Tag="320" Content="320 kbps"/>
+                            </ComboBox>
+                        </Grid>
+
+                        <Border Height="1" Margin="0,12" Background="{StaticResource RlBorderBrush}"/>
+                        <TextBlock Text="MP4 and GIF" FontWeight="SemiBold" Foreground="{StaticResource RlTextPrimaryBrush}" Margin="0,0,0,8"/>
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="130"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                            <TextBlock Text="Output scale" VerticalAlignment="Center" Foreground="{StaticResource RlTextPrimaryBrush}"/>
+                            <ComboBox x:Name="RecScaleCombo" Grid.Column="1">
+                                <ComboBoxItem Tag="100" Content="100%"/>
+                                <ComboBoxItem Tag="75" Content="75%"/>
+                                <ComboBoxItem Tag="50" Content="50%"/>
+                                <ComboBoxItem Tag="33" Content="33%"/>
+                                <ComboBoxItem Tag="25" Content="25%"/>
+                            </ComboBox>
+                        </Grid>
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="130"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                            <TextBlock Text="Countdown" VerticalAlignment="Center" Foreground="{StaticResource RlTextPrimaryBrush}"/>
+                            <ComboBox x:Name="RecCountdownCombo" Grid.Column="1">
+                                <ComboBoxItem Tag="0" Content="Off"/>
+                                <ComboBoxItem Tag="3" Content="3 s"/>
+                                <ComboBoxItem Tag="5" Content="5 s"/>
+                                <ComboBoxItem Tag="10" Content="10 s"/>
+                            </ComboBox>
+                        </Grid>
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="130"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                            <TextBlock Text="Stop after" VerticalAlignment="Center" Foreground="{StaticResource RlTextPrimaryBrush}"/>
+                            <ComboBox x:Name="RecMaxDurationCombo" Grid.Column="1">
+                                <ComboBoxItem Tag="0" Content="Off"/>
+                                <ComboBoxItem Tag="30" Content="30 s"/>
+                                <ComboBoxItem Tag="60" Content="1 min"/>
+                                <ComboBoxItem Tag="300" Content="5 min"/>
+                                <ComboBoxItem Tag="600" Content="10 min"/>
+                                <ComboBoxItem Tag="1800" Content="30 min"/>
+                                <ComboBoxItem Tag="3600" Content="60 min"/>
+                            </ComboBox>
+                        </Grid>
+                        <CheckBox x:Name="RecShowCursorCheck" Content="Show mouse pointer"/>
+
+                        <Border Height="1" Margin="0,12" Background="{StaticResource RlBorderBrush}"/>
+                        <TextBlock Text="GIF" FontWeight="SemiBold" Foreground="{StaticResource RlTextPrimaryBrush}" Margin="0,0,0,8"/>
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="130"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                            <TextBlock Text="Colours" VerticalAlignment="Center" Foreground="{StaticResource RlTextPrimaryBrush}"/>
+                            <ComboBox x:Name="RecGifColorsCombo" Grid.Column="1">
+                                <ComboBoxItem Tag="0" Content="Auto"/>
+                                <ComboBoxItem Tag="256" Content="256"/>
+                                <ComboBoxItem Tag="128" Content="128"/>
+                                <ComboBoxItem Tag="64" Content="64"/>
+                                <ComboBoxItem Tag="32" Content="32"/>
+                                <ComboBoxItem Tag="16" Content="16"/>
+                            </ComboBox>
+                        </Grid>
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="130"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                            <TextBlock Text="Dither" VerticalAlignment="Center" Foreground="{StaticResource RlTextPrimaryBrush}"/>
+                            <ComboBox x:Name="RecGifDitherCombo" Grid.Column="1">
+                                <ComboBoxItem Tag="Auto" Content="Auto"/>
+                                <ComboBoxItem Tag="None" Content="None"/>
+                                <ComboBoxItem Tag="Ordered" Content="Ordered"/>
+                                <ComboBoxItem Tag="FloydSteinberg" Content="Floyd-Steinberg"/>
+                                <ComboBoxItem Tag="SierraLite" Content="Sierra Lite"/>
+                            </ComboBox>
+                        </Grid>
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="130"/><ColumnDefinition Width="*"/><ColumnDefinition Width="36"/></Grid.ColumnDefinitions>
+                            <TextBlock Text="Dither strength" VerticalAlignment="Center" Foreground="{StaticResource RlTextPrimaryBrush}"/>
+                            <Slider x:Name="RecGifStrengthSlider" Grid.Column="1" Minimum="0" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="True"
+                                    ValueChanged="RecGifStrengthSlider_ValueChanged"/>
+                            <TextBlock x:Name="RecGifStrengthValue" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                       Foreground="{StaticResource RlTextMutedBrush}"/>
+                        </Grid>
+                        <Grid>
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="130"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                            <TextBlock Text="Loop" VerticalAlignment="Center" Foreground="{StaticResource RlTextPrimaryBrush}"/>
+                            <ComboBox x:Name="RecGifLoopCombo" Grid.Column="1">
+                                <ComboBoxItem Tag="0" Content="Forever"/>
+                                <ComboBoxItem Tag="1" Content="Repeat once"/>
+                                <ComboBoxItem Tag="2" Content="Repeat 2 times"/>
+                                <ComboBoxItem Tag="4" Content="Repeat 4 times"/>
+                            </ComboBox>
+                        </Grid>
+                    </StackPanel>
                 </Border>
 
                 <!-- Startup -->

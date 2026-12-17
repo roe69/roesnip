@@ -40,7 +40,7 @@ public static class AutomationProtocol
     public static readonly IReadOnlyList<string> KnownCommands = new[]
     {
         "state", "trigger", "select", "record", "preset", "fps", "chrome", "escape", "screenshot",
-        "confirm", "settings", "lastcapture", "tray", "zoom", "toast", "key", "palette",
+        "confirm", "settings", "lastcapture", "tray", "zoom", "toast", "key", "palette", "recopts",
     };
 
     /// <summary>Optional true/false fields of the `key` command.</summary>
@@ -89,6 +89,7 @@ public static class AutomationProtocol
     {
         switch (cmd)
         {
+            case "recopts": // fields validated by RecordingOptionsJson.Apply against the live settings
             case "state":
             case "trigger":
             case "escape":
@@ -160,8 +161,8 @@ public static class AutomationProtocol
             case "fps":
                 // Quality/fps expansion workstream: fps is a free integer slider now, not four fixed
                 // chips per format, so this pure/format-agnostic layer can only range-check against
-                // the UNION of both formats' ranges (5-60 - GifMinFps==Mp4MinFps==5, Mp4MaxFps==60 is
-                // the broader ceiling since MP4's 5-60 range is a superset of GIF's 5-50) - agents
+                // the UNION of both formats' ranges (5-120 - GifMinFps==Mp4MinFps==5, Mp4MaxFps==120 is
+                // the broader ceiling since MP4 range is a superset of GIF's 5-50) - agents
                 // get an immediate error for outright garbage (e.g. "value":0 or "value":999) without
                 // a live session. Whether it's valid for the CURRENT session's own format (e.g. 55
                 // offered while recording GIF, whose own ceiling is 50) needs live state and is
@@ -342,7 +343,8 @@ public static class AutomationProtocol
         IReadOnlyList<MonitorDto> Monitors,
         int? LoupeRadius = null,
         double? PointerScale = null,
-        bool? PointerScaleApplied = null);
+        bool? PointerScaleApplied = null,
+        RecordingOptions? Recording = null);
 
     /// <summary>Pure DTO-to-JSON step of the `state` response (and the trailing snapshot every
     /// other command's response ends with) - no live app state read here, just serialization, so
@@ -364,6 +366,7 @@ public static class AutomationProtocol
             ["pointerScale"] = state.PointerScale is { } scale ? Math.Round(scale, 4) : null,
             // True when the OS pointer really moves at pointerScale (the hook is installed).
             ["pointerScaleApplied"] = state.PointerScaleApplied,
+            ["recording"] = state.Recording is { } ro ? RecordingOptionsJson.ToJson(ro) : null,
         };
 
         obj["fpsRange"] = state.FpsRange is { } fr
@@ -566,6 +569,7 @@ internal sealed class AutomationServer
                 "toast" => HandleToast(request),
                 "key" => HandleKey(request),
                 "palette" => HandlePalette(request),
+                "recopts" => HandleRecOpts(request),
                 _ => AutomationProtocol.BuildError($"unknown command \"{cmd}\""), // unreachable, ValidateArgs already rejected it
             };
         }
@@ -744,6 +748,31 @@ internal sealed class AutomationServer
             : AutomationProtocol.SerializeState(InvokeOnUi(GetStateSnapshot));
     }
 
+    /// <summary>`recopts`: sets the Settings > Recording options (any subset of the fields `state` reports
+    /// under "recording") and saves them like the Settings window does; takes effect on the next take.</summary>
+    private string HandleRecOpts(JsonObject request)
+    {
+        string? error = InvokeOnUi<string?>(() =>
+        {
+            var current = RoeSnip.App.SettingsStore.Load();
+            string? err = RecordingOptionsJson.Apply(request, RecordingOptions.FromSettings(current), out var o);
+            if (err is not null) return err;
+            RoeSnip.App.SettingsStore.Save(current with
+            {
+                RecRateControl = o.RateControl.ToString(), RecQuality = o.Quality, RecBitrateKbps = o.BitrateKbps,
+                RecEncoder = o.Encoder.ToString(), RecKeyframeSeconds = o.KeyframeSeconds,
+                RecAudioBitrateKbps = o.AudioBitrateKbps, RecScalePercent = o.ScalePercent, RecShowCursor = o.ShowCursor,
+                RecCountdownSeconds = o.CountdownSeconds, RecMaxDurationSeconds = o.MaxDurationSeconds,
+                RecGifColors = o.GifColors, RecGifDither = o.GifDither?.ToString() ?? "Auto",
+                RecGifDitherStrength = o.GifDitherStrength, RecGifLoopCount = o.GifLoopCount,
+            });
+            return null;
+        });
+        return error is not null
+            ? AutomationProtocol.BuildError(error)
+            : AutomationProtocol.SerializeState(InvokeOnUi(GetStateSnapshot));
+    }
+
     private string HandleFps(JsonObject request)
     {
         int fps = AutomationProtocol.GetInt(request, "value");
@@ -886,7 +915,12 @@ internal sealed class AutomationServer
 
     // ---------- Live state gathering (UI thread only) ----------
 
-    private static AutomationProtocol.StateSnapshot GetStateSnapshot()
+    private static AutomationProtocol.StateSnapshot GetStateSnapshot() =>
+        GetStateSnapshotCore() with { Recording = LoadRecordingOptions() };
+
+    private static RecordingOptions LoadRecordingOptions() => RecordingOptions.FromSettings(RoeSnip.App.SettingsStore.Load());
+
+    private static AutomationProtocol.StateSnapshot GetStateSnapshotCore()
     {
         var monitors = MonitorEnumerator.Enumerate()
             .Select(m => new AutomationProtocol.MonitorDto(
