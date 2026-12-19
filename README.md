@@ -7,7 +7,7 @@
 [![Windows 10 / 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0wIDBoMTEuNHYxMS40SDB6TTEyLjYgMEgyNHYxMS40SDEyLjZ6TTAgMTIuNmgxMS40VjI0SDB6TTEyLjYgMTIuNkgyNFYyNEgxMi42eiIvPjwvc3ZnPg==)](https://github.com/roe69/roesnip/releases/latest/download/RoeSnip.exe)
 [![Linux](https://img.shields.io/badge/Linux-AppImage-FCC624?logo=linux&logoColor=black)](https://github.com/roe69/roesnip/releases/latest/download/RoeSnip-linux-x64.AppImage)
 [![macOS](https://img.shields.io/badge/macOS-dmg-6E6E73?logo=apple&logoColor=white)](https://github.com/roe69/roesnip/releases/latest/download/RoeSnip-osx-arm64.dmg)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![License: MIT with attribution](https://img.shields.io/badge/license-MIT_with_attribution-blue)](LICENSE)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
 
 RoeSnip is a free, open source snipping tool and screen recorder that takes
@@ -183,7 +183,8 @@ that monitor; other setups capture normal (SDR) pictures. macOS uses the HDR
 screenshot option only on macOS 15 or newer with Apple silicon.
 
 ### Is it free?
-Yes. MIT licensed and open source.
+Yes. Open source under MIT with attribution: anything built on it must show a
+visible link back to https://github.com/roe69/roesnip.
 
 ## For developers
 
@@ -192,4 +193,5 @@ are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-[MIT](LICENSE).
+MIT with attribution, see [LICENSE](LICENSE): anything built on this code, including an improved or modified
+version, must show a visible link back to https://github.com/roe69/roesnip.
