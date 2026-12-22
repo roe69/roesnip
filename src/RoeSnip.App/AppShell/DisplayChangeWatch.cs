@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using Avalonia.Controls;
+using Avalonia.Threading;
 using RoeSnip.Core.Diagnostics;
 
 namespace RoeSnip.App.AppShell;
@@ -74,6 +75,13 @@ internal static class DisplayChangeWatch
     private static void Fire()
     {
         FileLog.Write($"RoeSnip: monitors changed ({s_lastSource}); refreshing the monitor list and capture state");
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (s_screensProbe is { } probe)
+            {
+                ScreenWorkAreas.Refresh(probe.Screens.All);
+            }
+        });
         try
         {
             s_onChanged?.Invoke();
