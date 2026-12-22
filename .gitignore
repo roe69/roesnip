@@ -14,3 +14,8 @@ RoeSnip*.exe
 .DS_Store
 *.log
 helpers/scksnap/.build/
+
+# Per-PC Claude Code settings and notes
+.claude/settings.local.json
+.claude/worktrees/
+CLAUDE.local.md
