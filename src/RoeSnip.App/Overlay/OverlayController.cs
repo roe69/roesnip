@@ -815,6 +815,7 @@ public static class OverlayController
                 FileLog.Write($"RoeSnip: all-overlays-visible {elapsedMs:0} ms{KeySuffix()}");
                 PostCaptureDimmer.HideAllSoon(); // Linux/macOS: a dim on a monitor that got no overlay
                 foreach (var w in _windows) w.Frame.Prefetch(); // HDR half-float copy, off the UI thread
+                AppShell.ScreenWorkAreas.Refresh(window.Screens.All); // the toolbar's menus are placed by it
             }
 
             string deviceName = window.Monitor.DeviceName;

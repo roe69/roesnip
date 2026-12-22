@@ -2253,3 +2253,8 @@ because a correct implementation needs live hardware this repo cannot exercise.
   another waits 3 s before its first restore and the session is closed on exit. Windows (WPF and
   Avalonia) and macOS have no screen-share portal (WDA / WGC and ScreenCaptureKit permission come from
   the OS without a per-session dialog): nothing to port.
+- [x] 48-stale-work-area (Avalonia live-verified on Linux): Linux only. After a monitor change the
+  toolbar's menus (Record, Share, size, font) could open far from their button, because Avalonia
+  cached the previous layout's `_NET_WORKAREA`; `AppShell/ScreenWorkAreas.cs` corrects it once the
+  change settles and at every overlay start. Windows (WPF and Avalonia) and macOS read a monitor's
+  bounds and work area in one call, so there is nothing to port.
