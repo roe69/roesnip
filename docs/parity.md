@@ -2258,3 +2258,12 @@ because a correct implementation needs live hardware this repo cannot exercise.
   cached the previous layout's `_NET_WORKAREA`; `AppShell/ScreenWorkAreas.cs` corrects it once the
   change settles and at every overlay start. Windows (WPF and Avalonia) and macOS read a monitor's
   bounds and work area in one call, so there is nothing to port.
+- [ ] 49-smooth-motion (Linux measured in the rig, HDR shader checked on a real GPU with synthetic frames;
+  Windows blend tested on a software Direct3D device, no live take; macOS not built or run): a source faster
+  than the recording (a 150 fps game at 50 fps) is blended into exactly the chosen rate instead of every Nth
+  frame being picked. Timing `Core/Recording/MotionBlendClock.cs` (Swift copy
+  `helpers/scksnap/Sources/MotionBlendClock.swift`), pixels on the GPU: Linux `Platform.Linux/DmaBufGlBlend.cs`,
+  Windows `Platform.Windows/RegionMotionBlend.cs` (compiled into both apps), macOS MP4 `MotionBlender.swift`.
+  Settings > Recording "Smooth fast motion" (`RecSmoothMotion`, on by default). Still picks whole frames:
+  macOS GIF (polled one round trip per frame), Linux X11 sessions and streams without DMA-BUF. Windows cannot tell which
+  frames changed the region, so a 60 fps video next to something faster is blended too.

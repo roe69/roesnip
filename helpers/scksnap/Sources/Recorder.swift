@@ -228,6 +228,8 @@ struct RecordRequest {
     /// Output size; equals width x height unless the take is scaled down.
     let outWidth: Int
     let outHeight: Int
+    /// Blend a screen faster than the take instead of dropping its frames.
+    let smoothMotion: Bool
 }
 
 struct RecordSummary {
@@ -269,9 +271,17 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureAudio
     private var droppedFrames = 0
     private var stopped = false
     private var failed = false
+    // Motion blend: SCK then delivers every frame, and the take's own rate is kept here.
+    private let blendClock: MotionBlendClock
+    private var blender: MotionBlender?
+    private var blendTimer: DispatchSourceTimer?
+    private var nextPick: Int64 = 0
 
     init(request: RecordRequest, info: DisplayInfo) throws {
         self.request = request
+        blendClock = MotionBlendClock(fps: request.fps)
+        let motion = request.smoothMotion ? MotionBlender(width: request.outWidth, height: request.outHeight) : nil
+        blender = motion
         scale = info.scale > 0 ? info.scale : 1
 
         let url = URL(fileURLWithPath: request.path)
@@ -345,7 +355,8 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureAudio
         cfg.showsCursor = request.cursor
         cfg.scalesToFit = request.outWidth != request.width || request.outHeight != request.height
         cfg.queueDepth = 6
-        cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, request.fps)))
+        // Zero = every frame of the display.
+        cfg.minimumFrameInterval = motion != nil ? .zero : CMTime(value: 1, timescale: CMTimeScale(max(1, request.fps)))
         if #available(macOS 14.0, *) { cfg.captureResolution = .best }
         if request.systemAudio {
             cfg.capturesAudio = true
@@ -435,7 +446,10 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureAudio
 
     func pause() {
         let now = hostNowNs()
-        queue.async { self.timeline.pause(at: now) }
+        queue.async {
+            self.finishBlend(at: now)
+            self.timeline.pause(at: now)
+        }
         if let session = micSession {
             micControl.async { session.stopRunning() } // releases the mic indicator during a review
         }
@@ -478,6 +492,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureAudio
             throw ScksnapError.failure("no video frame was captured")
         }
         let endOut: Int64 = queue.sync {
+            finishBlend(at: now)
             if let mixer = mixer {
                 for chunk in mixer.drain(final: true) { writeAudio(ptsNs: chunk.ptsNs, samples: chunk.samples) }
             }
@@ -553,7 +568,81 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureAudio
             t0 = mapped
         }
         let out = mapped - t0
-        guard out > lastVideoOut else { return }
+        guard blender != nil else {
+            appendVideo(pixelBuffer, at: out)
+            return
+        }
+        blendClock.observe(out)
+        if lastVideoOut >= 0, blendClock.active(out), let blender = blender {
+            if blender.load(pixelBuffer) {
+                if blendClock.running {
+                    blendClock.arrive(out)
+                    blendTo(out)
+                    blendClock.arrived()
+                } else {
+                    blendClock.begin(shownFrom: out, lastStamp: lastVideoOut)
+                    startBlendTimer()
+                }
+                blender.swap()
+                return
+            }
+            log("motion blend failed; recording whole frames only")
+            blendClock.end()
+            self.blender = nil
+        }
+        finishBlend(at: nanos(CMSampleBufferGetPresentationTimeStamp(sampleBuffer)))
+        // Not faster than the take: whole frames, at most the take's rate.
+        let interval = 1_000_000_000 / Int64(max(1, request.fps))
+        guard out >= nextPick - interval / 8 else { return }
+        nextPick = max(nextPick + interval, out + interval / 2)
+        appendVideo(pixelBuffer, at: out)
+    }
+
+    /// Writes the blended frames up to `until` (media time).
+    private func blendTo(_ until: Int64) {
+        guard let blender = blender else { return }
+        while let step = blendClock.step(until) {
+            blender.add(held: step.held, next: step.next)
+            guard step.end else { continue }
+            guard step.emit else {
+                blender.discard()
+                continue
+            }
+            if let buffer = blender.finish() { appendVideo(buffer, at: step.stamp) }
+        }
+    }
+
+    /// Writes what is still waiting for a newer frame, up to host time `now`, and stops blending.
+    private func finishBlend(at now: Int64) {
+        guard blendClock.running else { return }
+        if let mapped = timeline.map(now) { blendTo(mapped - t0) }
+        blendClock.end()
+        blender?.discard()
+        blendTimer?.cancel()
+        blendTimer = nil
+    }
+
+    /// SCK sends nothing once the screen stops changing; the last picture must still be written.
+    private func startBlendTimer() {
+        blendTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + .milliseconds(20), repeating: .milliseconds(20))
+        timer.setEventHandler { [weak self] in
+            guard let self = self, self.blendClock.running, !self.stopped, !self.failed else { return }
+            let now = hostNowNs()
+            guard let mapped = self.timeline.map(now) else { return }
+            if self.blendClock.active(mapped - self.t0) {
+                self.blendTo(mapped - self.t0 - self.blendClock.lag)
+            } else {
+                self.finishBlend(at: now)
+            }
+        }
+        blendTimer = timer
+        timer.resume()
+    }
+
+    private func appendVideo(_ pixelBuffer: CVPixelBuffer, at out: Int64) {
+        guard !failed, out > lastVideoOut else { return }
         guard videoInput.isReadyForMoreMediaData else {
             droppedFrames += 1
             return

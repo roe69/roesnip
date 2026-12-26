@@ -274,7 +274,7 @@ sets any subset of the Settings > Recording options and saves them like the Sett
 (clamped; the next take reads them, a running take keeps its own). Fields (the same names `state`
 reports under `"recording"`): `rateControl` Auto|ConstantQuality|Bitrate, `quality` 1-51,
 `bitrateKbps`, `encoder` Auto|Hardware|Software, `keyframeSeconds`, `audioBitrateKbps`,
-`scalePercent` 10-100, `showCursor`, `countdownSeconds`, `maxDurationSeconds` (0 = no limit),
+`scalePercent` 10-100, `showCursor`, `smoothMotion`, `countdownSeconds`, `maxDurationSeconds` (0 = no limit),
 `gifColors` (0 = the tier's), `gifDither` Auto|None|Ordered|FloydSteinberg|SierraLite,
 `gifDitherStrength` 0-100, `gifLoopCount` (NETSCAPE count, 0 = forever). A bad value errors and
 nothing is saved. `state` always carries the resolved options as `"recording"`. Restore the

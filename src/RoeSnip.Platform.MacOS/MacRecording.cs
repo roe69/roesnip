@@ -380,6 +380,7 @@ public sealed class MacNativeMp4Encoder : IVideoEncoder
         // helper): ConstantQuality becomes a bitrate derived from Quality (+6 halves it).
         long bitrate = Mp4QualityBitrate.Effective(options, Mp4BitrateEstimator.ComputeBitrate(width, height, fps, preset));
         byte flags = options.ShowCursor ? ScksnapProtocol.RecordCursor : (byte)0;
+        if (options.SmoothMotion) flags |= ScksnapProtocol.RecordSmoothMotion;
         if (withAudio && take.Microphone) flags |= ScksnapProtocol.RecordMicrophone;
         if (withAudio && take.SystemAudio) flags |= ScksnapProtocol.RecordSystemAudio;
         // Scaled output size only when scaling; 0 keeps the region size in the helper.
