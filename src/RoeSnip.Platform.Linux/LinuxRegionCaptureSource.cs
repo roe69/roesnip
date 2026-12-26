@@ -67,7 +67,12 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
     public void SetShowCursor(bool show) => _showCursor = show;
 
     private volatile bool _smoothMotion = true;
-    public void SetSmoothMotion(bool smooth) => _smoothMotion = smooth;
+    private volatile bool _gif;
+    public void SetSmoothMotion(bool smooth, bool gif)
+    {
+        _smoothMotion = smooth;
+        _gif = gif;
+    }
 
     /// <summary>A screencast-backed source, or the portable polled source when no stream for the
     /// monitor can be opened (the polled one then goes through the capture backend).</summary>
@@ -142,7 +147,7 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
         var noteBuffer = new FrameNote[64];
         long watchedPacked = long.MinValue;
         // A source faster than the take: every frame is blended into the output frames it was shown in.
-        var clock = new MotionBlendClock(_targetFps, Stopwatch.Frequency);
+        var clock = new MotionBlendClock(_targetFps, Stopwatch.Frequency, _gif ? Stopwatch.Frequency / 100 : 0);
         IRegionBlend? blend = null;
         bool canBlend = _smoothMotion;
         bool regionChanged = false; // a frame since the last one loaded (possibly) changed the region
@@ -255,7 +260,7 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
                             if (loaded != seq && newVideo && !moved) shown = SpaFrameClock.ToTicks(loadedNs) + schedule.Offset;
                             if (starting)
                             {
-                                clock.Begin(shown, schedule.LastStamp);
+                                clock.Begin(shown, schedule.LastStamp, schedule.Origin);
                             }
                             else
                             {

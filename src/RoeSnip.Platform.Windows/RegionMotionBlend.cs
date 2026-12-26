@@ -19,7 +19,8 @@ internal sealed unsafe class RegionMotionBlend : IDisposable
     private readonly ID3D11Device _device;
     private readonly int _width;
     private readonly int _height;
-    private readonly MotionBlendClock _clock;
+    private readonly int _targetFps;
+    private MotionBlendClock _clock;
     private readonly Action<ID3D11Texture2D, long> _store;
     private Textures? _textures;
     private bool _failed;
@@ -31,9 +32,14 @@ internal sealed unsafe class RegionMotionBlend : IDisposable
         _device = device;
         _width = width;
         _height = height;
+        _targetFps = targetFps;
         _clock = new MotionBlendClock(targetFps, System.Diagnostics.Stopwatch.Frequency);
         _store = store;
     }
+
+    /// <summary>The take is a GIF: whole-centisecond frame times. Before the first frame.</summary>
+    public void SetGif()
+        => _clock = new MotionBlendClock(_targetFps, System.Diagnostics.Stopwatch.Frequency, System.Diagnostics.Stopwatch.Frequency / 100);
 
     public bool Running => _clock.Running;
 
@@ -63,7 +69,7 @@ internal sealed unsafe class RegionMotionBlend : IDisposable
             }
             else
             {
-                _clock.Begin(shown, schedule.LastStamp);
+                _clock.Begin(shown, schedule.LastStamp, schedule.Origin);
             }
             _textures.Swap();
             return true;

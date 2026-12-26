@@ -117,7 +117,8 @@ internal sealed class RecordingChrome : Window
     // FPS row (quality/fps expansion workstream): a free-integer WPF Slider replaces the old
     // four-chip row - see the ctor's own comment (where the slider is built) for why a slider fits
     // a wide, mostly-continuous range better than a fixed chip set.
-    private readonly Slider _fpsSlider;
+    private readonly Slider _fpsSlider; // its value is an index into _fpsSteps
+    private readonly System.Collections.Generic.IReadOnlyList<int> _fpsSteps;
     private readonly TextBlock _fpsValueLabel;
     private readonly StackPanel _fpsRow;
     private readonly TextBlock _qualityHeader;
@@ -353,11 +354,12 @@ internal sealed class RecordingChrome : Window
         (int minFps, int maxFps) = _format == RecordingFormat.Gif
             ? (RecordingSizeEstimator.GifMinFps, RecordingSizeEstimator.GifMaxFps)
             : (RecordingSizeEstimator.Mp4MinFps, RecordingSizeEstimator.Mp4MaxFps);
+        _fpsSteps = RoeSnip.Core.Recording.FpsSteps.Between(minFps, maxFps);
         _fpsSlider = new Slider
         {
-            Minimum = minFps,
-            Maximum = maxFps,
-            Value = fps,
+            Minimum = 0,
+            Maximum = _fpsSteps.Count - 1,
+            Value = RoeSnip.Core.Recording.FpsSteps.IndexOf(_fpsSteps, fps),
             IsSnapToTickEnabled = true,
             TickFrequency = 1,
             Width = 150,
@@ -380,7 +382,7 @@ internal sealed class RecordingChrome : Window
         // Save), so a drag across the whole range writes to disk once, not per-tick.
         _fpsSlider.ValueChanged += (_, e) =>
         {
-            ApplyFpsValue((int)Math.Round(e.NewValue));
+            ApplyFpsValue(_fpsSteps[(int)Math.Round(e.NewValue)]);
             RestartFpsDebounce();
         };
         _fpsDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
@@ -1430,11 +1432,11 @@ internal sealed class RecordingChrome : Window
     /// re-click of the current value (recompute, no-op on persistence).</summary>
     internal void InvokeFps(int fps)
     {
-        if (fps < (int)_fpsSlider.Minimum || fps > (int)_fpsSlider.Maximum)
+        if (fps < _fpsSteps[0] || fps > _fpsSteps[^1])
         {
             throw new ArgumentOutOfRangeException(nameof(fps), fps, "fps is outside this format's slider range.");
         }
-        _fpsSlider.Value = fps;
+        _fpsSlider.Value = RoeSnip.Core.Recording.FpsSteps.IndexOf(_fpsSteps, fps);
         ApplyFpsValue(fps);
         PersistFpsNow();
     }

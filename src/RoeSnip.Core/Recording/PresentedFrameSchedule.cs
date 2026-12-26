@@ -73,6 +73,7 @@ public struct PresentedFrameSchedule
     private long _offset;
     private long _lastStamp;
     private bool _started;
+    private long _origin;
     private int _seen;
     private int _gaps;
     private bool _contentKnown;
@@ -116,6 +117,7 @@ public struct PresentedFrameSchedule
         _offset = 0;
         _lastStamp = long.MinValue;
         _started = false;
+        _origin = 0;
         _seen = 0;
         _gaps = 0;
         _contentKnown = false;
@@ -410,6 +412,7 @@ public struct PresentedFrameSchedule
             }
         }
         _lastStamp = stamp;
+        if (!wasStarted) _origin = stamp;
         _started = true;
         return stamp;
     }
@@ -457,6 +460,9 @@ public struct PresentedFrameSchedule
     public readonly long Offset => _offset;
 
     public readonly long LastStamp => _lastStamp;
+
+    /// <summary>Stamp of the first frame since the take started or resumed.</summary>
+    public readonly long Origin => _origin;
 
     /// <summary>A blended frame (<see cref="MotionBlendClock"/>) was written at <paramref name="stamp"/>:
     /// picking continues after it, on a fresh grid.</summary>

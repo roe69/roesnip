@@ -55,7 +55,7 @@ internal sealed class RegionRecorder : IDisposable
     public void SetShowCursor(bool show) => _source.SetShowCursor(show);
 
     /// <summary>See <see cref="IRegionCaptureSource.SetSmoothMotion"/>; call before <see cref="Start"/>.</summary>
-    public void SetSmoothMotion(bool smooth) => _source.SetSmoothMotion(smooth);
+    public void SetSmoothMotion(bool smooth, bool gif) => _source.SetSmoothMotion(smooth, gif);
 
     public void Start() => _source.Start();
 

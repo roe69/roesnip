@@ -29,7 +29,15 @@ public sealed class MotionBlendClock
     private const int Window = 24;
     private const int MinSamples = 8;
 
+    /// <summary>Slower recordings keep whole frames: averaging over a tenth of a second makes scrolling
+    /// text unreadable.</summary>
+    public const int MinFps = 15;
+
     private readonly long _interval;
+    private readonly double _exactInterval;
+    private readonly long _unit;    // output times are whole multiples of this from the origin, 0 = any
+    private readonly long _shift;   // from the start of an output interval to its stamp
+    private readonly bool _allowed;
     private readonly long _quiet; // no change for this long: the motion ended
     private readonly long[] _deltas = new long[Window];
     private readonly long[] _sorted = new long[Window];
@@ -39,18 +47,28 @@ public sealed class MotionBlendClock
     private bool _fast;
 
     private bool _running;
+    private long _base;       // start of the first output interval
+    private long _index;      // number of the open one
     private long _start;      // start of the open output interval
+    private long _end;
     private long _cursor;     // blended up to here
     private long _fadeFrom;   // the fade to the arriving frame: from here
     private long _fadeTo;     // to its presentation time, 0 = no frame is arriving
     private bool _mixed;      // the open interval holds more than the held frame
     private bool _heldShown;  // an output frame with only the held frame was written
 
-    public MotionBlendClock(int targetFps, long tickFrequency)
+    /// <param name="stampUnit">GIF shows a frame for a whole number of centiseconds: with this set to one,
+    /// each output covers exactly the time it will be shown (30 fps: 30, 30, 40 ms), so motion is even in
+    /// the file too. 0 = the format takes any time (MP4).</param>
+    public MotionBlendClock(int targetFps, long tickFrequency, long stampUnit = 0)
     {
         if (targetFps <= 0) throw new ArgumentOutOfRangeException(nameof(targetFps), targetFps, "targetFps must be positive.");
         if (tickFrequency <= 0) throw new ArgumentOutOfRangeException(nameof(tickFrequency), tickFrequency, "tickFrequency must be positive.");
         _interval = tickFrequency / targetFps;
+        _exactInterval = (double)tickFrequency / targetFps;
+        _unit = stampUnit;
+        _shift = stampUnit > 0 ? (long)Math.Round(_interval / 2.0 / stampUnit) * stampUnit : _interval / 2;
+        _allowed = targetFps >= MinFps;
         _quiet = Math.Max(tickFrequency / 4, 2 * _interval);
         Lag = Math.Max(2 * _interval, tickFrequency / 20);
     }
@@ -107,13 +125,18 @@ public sealed class MotionBlendClock
 
     /// <summary>The recorded region changes faster than the target rate as of
     /// <paramref name="nowPresented"/> (now on the presentation clock).</summary>
-    public bool Active(long nowPresented) => _fast && nowPresented - _lastChange <= _quiet;
+    public bool Active(long nowPresented) => _allowed && _fast && nowPresented - _lastChange <= _quiet;
 
     /// <summary>Starts blending with the frame on screen since <paramref name="shownFrom"/> held;
-    /// the first output lands one interval after <paramref name="lastStamp"/> when that is recent.</summary>
-    public void Begin(long shownFrom, long lastStamp)
+    /// the first output lands one interval after <paramref name="lastStamp"/> when that is recent, and a
+    /// whole number of stamp units after <paramref name="origin"/>, the stamp the file starts at.</summary>
+    public void Begin(long shownFrom, long lastStamp, long origin = 0)
     {
-        _start = Math.Max(shownFrom, lastStamp + _interval - _interval / 2);
+        _start = Math.Max(shownFrom, lastStamp + _interval - _shift);
+        if (_unit > 0) _start = origin + (long)Math.Ceiling((double)(_start - origin) / _unit) * _unit;
+        _base = _start;
+        _index = 0;
+        _end = Boundary(1);
         _cursor = _start;
         _fadeTo = 0;
         _mixed = false;
@@ -123,6 +146,16 @@ public sealed class MotionBlendClock
     }
 
     public void End() => _running = false;
+
+    private long Boundary(long index)
+        => _base + (_unit > 0 ? (long)Math.Round(index * _exactInterval / _unit) * _unit : index * _interval);
+
+    private void Advance()
+    {
+        _index++;
+        _start = _end;
+        _end = Boundary(_index + 1);
+    }
 
     /// <summary>A new frame, presented at <paramref name="shownFrom"/>: <see cref="Step"/> to that
     /// time fades to it, then the caller makes it the held one with <see cref="Arrived"/>.</summary>
@@ -152,29 +185,28 @@ public sealed class MotionBlendClock
         bool fading = _fadeTo > 0;
         if (fading) until = _fadeTo;
         if (!_running || until <= _cursor) return false;
-        if (!fading && _heldShown && !_mixed && _cursor == _start && until - _start > _interval)
+        while (!fading && _heldShown && !_mixed && _cursor == _start && until > _end)
         {
-            long skip = (until - _start - 1) / _interval; // a still picture: nothing to write
-            _start += skip * _interval;
+            Advance(); // a still picture: nothing to write
             _cursor = _start;
         }
-        long end = Math.Min(until, _start + _interval);
+        long end = Math.Min(until, _end);
         double share = (double)(end - _cursor) / _interval;
         double next = fading ? ((end + _cursor) / 2.0 - _fadeFrom) / (_fadeTo - _fadeFrom) : 0;
         float held = (float)(share * (1 - next)), arriving = (float)(share * next);
         _mixed |= fading;
         _cursor = end;
-        if (end < _start + _interval)
+        if (end < _end)
         {
             step = new BlendStep(held, arriving, false, false, 0);
             return true;
         }
         bool emit = _mixed || !_heldShown;
         // An output stands for the middle of its interval, which keeps it in step with the sound.
-        step = new BlendStep(held, arriving, true, emit, _start + _interval / 2);
+        step = new BlendStep(held, arriving, true, emit, _start + _shift);
         if (!_mixed) _heldShown = true;
         if (emit) Outputs++;
-        _start += _interval;
+        Advance();
         _mixed = false;
         return true;
     }

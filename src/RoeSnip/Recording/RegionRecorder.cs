@@ -102,6 +102,9 @@ internal sealed class RegionRecorder : IDisposable
     /// <summary>Blend a source faster than the take (RecordingOptions.SmoothMotion); set before Start.</summary>
     public bool SmoothMotion = true;
 
+    /// <summary>The take is a GIF (whole-centisecond frame times); set before Start.</summary>
+    public bool Gif;
+
     /// <summary>Raised (at most once) if the GPU readback throws mid-recording (TDR, monitor
     /// unplug) - WGC's FrameArrived runs on a COM/threadpool thread, so an unhandled exception
     /// there could crash the process outright; the recorder catches it instead and hands the
@@ -163,6 +166,7 @@ internal sealed class RegionRecorder : IDisposable
         _session.IsCursorCaptureEnabled = ShowCursor; // RecordingOptions.ShowCursor, set before Start
         try { _session.IsBorderRequired = false; }
         catch { /* property may not exist on older Windows builds, or capability denied - accepted, same as WgcCapturer. */ }
+        if (Gif) _blend.SetGif();
         _framePool.FrameArrived += OnFrameArrived;
         _session.StartCapture();
     }

@@ -16,6 +16,7 @@ public sealed record GstEncoderCandidate(
     Func<long, string> PropertiesForBitrateBps,
     bool Hardware = false,
     bool HighProfile = false,
+    bool Hevc = false,
     Func<RecordingOptions, long, int, IGstElementInfo?, string>? OptionProperties = null)
 {
     /// <summary>The element plus its properties, ready to drop into a gst_parse_launch string.</summary>
@@ -30,6 +31,12 @@ public sealed record GstEncoderCandidate(
             : (Element + " " + OptionProperties(options, tierBitrateBps, fps, info)).TrimEnd();
 
     /// <summary>Capsfilter placed after the encoder (also in the probe), or empty.</summary>
+    public string Parser => Hevc ? "h265parse" : "h264parse";
+
+    /// <summary>Raw caps in front of the encoder. HEVC is pinned to 8 bits: left alone the converter picks
+    /// 10, which many players refuse.</summary>
+    public string InputCaps => GstEncoderCatalog.OutputColorimetryCaps + (Hevc ? ",format=NV12" : "");
+
     public string ProfileCaps => HighProfile ? GstEncoderCatalog.HighProfileCaps : "";
 }
 
@@ -47,11 +54,18 @@ public static class GstEncoderCatalog
 
     public static readonly IReadOnlyList<GstEncoderCandidate> H264 = new[]
     {
-        new GstEncoderCandidate("nvh264enc", bps => $"bitrate={Kbps(bps)}", true, true, Nvenc),
-        new GstEncoderCandidate("vah264enc", bps => $"bitrate={Kbps(bps)}", true, true, VaEnc),
-        new GstEncoderCandidate("vaapih264enc", bps => $"bitrate={Kbps(bps)}", true, true, VaapiEnc),
-        new GstEncoderCandidate("x264enc", bps => $"bitrate={Kbps(bps)} speed-preset=veryfast", false, true, X264),
-        new GstEncoderCandidate("openh264enc", bps => $"rate-control=bitrate bitrate={bps}", false, false, OpenH264),
+        new GstEncoderCandidate("nvh264enc", bps => $"bitrate={Kbps(bps)}", true, true, false, Nvenc),
+        new GstEncoderCandidate("vah264enc", bps => $"bitrate={Kbps(bps)}", true, true, false, VaEnc),
+        new GstEncoderCandidate("vaapih264enc", bps => $"bitrate={Kbps(bps)}", true, true, false, VaapiEnc),
+        new GstEncoderCandidate("x264enc", bps => $"bitrate={Kbps(bps)} speed-preset=veryfast", false, true, false, X264),
+        new GstEncoderCandidate("openh264enc", bps => $"rate-control=bitrate bitrate={bps}", false, false, false, OpenH264),
+    };
+
+    /// <summary>GPU HEVC encoders, only for a region no H.264 encoder on the GPU takes (over 4096 px).</summary>
+    public static readonly IReadOnlyList<GstEncoderCandidate> Hevc = new[]
+    {
+        new GstEncoderCandidate("nvh265enc", bps => $"bitrate={Kbps(bps)}", true, false, true, Nvenc),
+        new GstEncoderCandidate("vah265enc", bps => $"bitrate={Kbps(bps)}", true, false, true, VaEnc),
     };
 
     /// <summary>AAC first (what the Windows MP4s carry); Opus in MP4 is the last resort when no AAC

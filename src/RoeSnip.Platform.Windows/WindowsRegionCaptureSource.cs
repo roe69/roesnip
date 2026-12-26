@@ -92,7 +92,11 @@ public sealed class WindowsRegionCaptureSource : IRegionCaptureSource
     public void SetShowCursor(bool show) => _showCursor = show;
 
     private volatile bool _smoothMotion = true;
-    public void SetSmoothMotion(bool smooth) => _smoothMotion = smooth;
+    public void SetSmoothMotion(bool smooth, bool gif)
+    {
+        _smoothMotion = smooth;
+        if (gif) _blend.SetGif();
+    }
 
     public event Action<Exception>? Faulted;
 

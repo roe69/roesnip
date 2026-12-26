@@ -385,6 +385,7 @@ public sealed class MacNativeMp4Encoder : IVideoEncoder
         if (withAudio && take.SystemAudio) flags |= ScksnapProtocol.RecordSystemAudio;
         // Scaled output size only when scaling; 0 keeps the region size in the helper.
         var (outW, outH) = options.ScalePercent < 100 ? options.ScaledSize(width, height) : (0, 0);
+        if (H264Limits.NeedsFit(outW > 0 ? outW : width, outH > 0 ? outH : height, out int fitW, out int fitH)) (outW, outH) = (fitW, fitH);
 
         var reply = server.Send(ScksnapProtocol.OpStartRecord,
             ScksnapProtocol.EncodeStartRecord(take.Source.DisplayId, left, top, width, height, fps, flags,

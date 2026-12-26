@@ -161,7 +161,7 @@ public static class AutomationProtocol
             case "fps":
                 // Quality/fps expansion workstream: fps is a free integer slider now, not four fixed
                 // chips per format, so this pure/format-agnostic layer can only range-check against
-                // the UNION of both formats' ranges (5-120 - GifMinFps==Mp4MinFps==5, Mp4MaxFps==120 is
+                // the UNION of both formats' ranges (1-360 - GifMinFps==Mp4MinFps==1, Mp4MaxFps==360 is
                 // the broader ceiling since MP4 range is a superset of GIF's 5-50) - agents
                 // get an immediate error for outright garbage (e.g. "value":0 or "value":999) without
                 // a live session. Whether it's valid for the CURRENT session's own format (e.g. 55

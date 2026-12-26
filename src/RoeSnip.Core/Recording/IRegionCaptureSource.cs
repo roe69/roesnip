@@ -75,9 +75,9 @@ public interface IRegionCaptureSource : IDisposable
     void SetShowCursor(bool show) { }
 
     /// <summary>Whether frames of a source faster than the take are blended instead of dropped
-    /// (RecordingOptions.SmoothMotion); called before <see cref="Start"/>. A source that cannot blend
-    /// ignores the call.</summary>
-    void SetSmoothMotion(bool smooth) { }
+    /// (RecordingOptions.SmoothMotion), and whether the file is a GIF (whole-centisecond frame times);
+    /// called before <see cref="Start"/>. A source that cannot blend ignores the call.</summary>
+    void SetSmoothMotion(bool smooth, bool gif) { }
 }
 
 /// <summary>Where the pointer is (hotspot, virtual-desktop physical px) and what it looks like, for

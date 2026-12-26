@@ -280,7 +280,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureAudio
     init(request: RecordRequest, info: DisplayInfo) throws {
         self.request = request
         blendClock = MotionBlendClock(fps: request.fps)
-        let motion = request.smoothMotion ? MotionBlender(width: request.outWidth, height: request.outHeight) : nil
+        let motion = request.smoothMotion && request.fps >= MotionBlendClock.minFps ? MotionBlender(width: request.outWidth, height: request.outHeight) : nil
         blender = motion
         scale = info.scale > 0 ? info.scale : 1
 

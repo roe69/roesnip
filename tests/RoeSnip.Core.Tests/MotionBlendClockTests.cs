@@ -118,6 +118,63 @@ public class MotionBlendClockTests
     }
 
     [Theory]
+    [InlineData(30)]
+    [InlineData(24)]
+    [InlineData(50)]
+    [InlineData(37)]
+    public void A_gif_frame_shows_the_average_of_exactly_the_time_it_is_on_screen(int fps)
+    {
+        const long Cs = Freq / 100, Origin = 12_345_678;
+        var clock = new MotionBlendClock(fps, Freq, Cs);
+        var outputs = new List<(long Stamp, double Position)>();
+        double held = 0, sum = 0, weight = 0;
+        foreach (long t in Source(150, 3))
+        {
+            clock.Observe(t);
+            if (!clock.Active(t)) continue;
+            if (!clock.Running)
+            {
+                clock.Begin(t, 0, Origin);
+                held = t;
+                continue;
+            }
+            clock.Arrive(t);
+            while (clock.Step(t, out var s))
+            {
+                sum += held * s.Held + (double)t * s.Next;
+                weight += s.Held + s.Next;
+                if (!s.End) continue;
+                outputs.Add((s.Stamp, sum / weight));
+                sum = weight = 0;
+            }
+            clock.Arrived();
+            held = t;
+        }
+        Assert.InRange(outputs.Count, fps * 27 / 10, fps * 3);
+        double lead = 0;
+        for (int i = 1; i + 1 < outputs.Count; i++)
+        {
+            Assert.Equal(0, (outputs[i].Stamp - Origin) % Cs);
+            double shown = outputs[i + 1].Stamp - outputs[i].Stamp;
+            Assert.InRange(shown, (double)Freq / fps - Cs, (double)Freq / fps + Cs);
+            double offset = outputs[i].Stamp + shown / 2 - outputs[i].Position; // constant = perfectly even
+            if (i == 1) lead = offset; // the first one starts between two source frames
+            Assert.InRange(offset - lead, -Cs / 50.0, Cs / 50.0);
+        }
+    }
+
+    [Fact]
+    public void A_very_slow_recording_keeps_whole_frames()
+    {
+        var clock = new MotionBlendClock(MotionBlendClock.MinFps - 1, Freq);
+        foreach (long t in Source(150, 1))
+        {
+            clock.Observe(t);
+            Assert.False(clock.Active(t));
+        }
+    }
+
+    [Theory]
     [InlineData(60, 60)]
     [InlineData(59.94, 60)]
     [InlineData(30, 60)]

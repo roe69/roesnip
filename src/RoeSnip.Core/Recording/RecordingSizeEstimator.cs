@@ -19,23 +19,21 @@ public static class RecordingSizeEstimator
     /// field is whole centiseconds, and every real decoder clamps a 0-1cs delay up to 10cs (see
     /// GifEncoder's MinDelayCs/ProvisionalDelayCs), so 2cs (50fps) is the fastest a frame can
     /// legitimately be told to hold for - 60fps (1.67cs) is simply unrepresentable. Below that
-    /// ceiling, ANY integer fps from 5 to 50 is legal even though most don't divide 100 evenly
+    /// ceiling, ANY integer fps from 1 to 50 is legal even though most don't divide 100 evenly
     /// (e.g. 37fps -> 2.70cs/frame): GifEncoder.PatchLastDelay rounds each frame's real duration to
     /// the nearest whole centisecond and carries the sub-centisecond remainder forward
     /// (<c>_delayCarryCs</c>) into the next frame's rounding, so a long run at a non-divisor rate
     /// still averages out to EXACTLY the requested fps over time instead of silently drifting -
-    /// that carry-forward is what makes the old four-divisor-only restriction unnecessary. The 5fps
-    /// floor is a sanity minimum (a capture slower than that stops feeling like a "recording" at
-    /// all), not a format constraint.</summary>
-    public const int GifMinFps = 5;
+    /// that carry-forward is what makes the old four-divisor-only restriction unnecessary.</summary>
+    public const int GifMinFps = 1;
     public const int GifMaxFps = 50;
 
     /// <summary>MP4 capture framerate bounds. MP4/H.264 has no GIF-style whole-centisecond
     /// constraint (Media Foundation's FrameRate attribute is an arbitrary rational, see the WPF
     /// app's Mp4Encoder.Create's MFSetAttributeRatio call), so the ceiling here is simply a sane
     /// upper bound for screen-recording content, not a hard format limit the way GIF's 50fps is.</summary>
-    public const int Mp4MinFps = 5;
-    public const int Mp4MaxFps = 120;
+    public const int Mp4MinFps = 1;
+    public const int Mp4MaxFps = 360;
 
     public const int GifDefaultFps = 25;
     public const int Mp4DefaultFps = 30;

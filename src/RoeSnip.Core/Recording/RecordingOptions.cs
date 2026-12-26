@@ -105,7 +105,7 @@ public sealed record RecordingOptions
     public RecordingOptions Clamped() => this with
     {
         Quality = Math.Clamp(Quality, 1, 51),
-        BitrateKbps = Math.Clamp(BitrateKbps, 250, 200_000),
+        BitrateKbps = Math.Clamp(BitrateKbps, 250, 800_000),
         KeyframeSeconds = double.IsFinite(KeyframeSeconds) ? Math.Clamp(KeyframeSeconds, 0.1, 30) : 2.0,
         AudioBitrateKbps = Math.Clamp(AudioBitrateKbps, 64, 320),
         ScalePercent = Math.Clamp(ScalePercent, 10, 100),

@@ -11,6 +11,8 @@ struct BlendStep {
 }
 
 final class MotionBlendClock {
+    /// Slower recordings keep whole frames (see MotionBlendClock.MinFps).
+    static let minFps = 15
     private static let window = 24
     private static let minSamples = 8
 
