@@ -400,7 +400,7 @@ public sealed class RecordingSession
                 RecRateControl = f.RecRateControl, RecQuality = f.RecQuality, RecBitrateKbps = f.RecBitrateKbps,
                 RecEncoder = f.RecEncoder, RecKeyframeSeconds = f.RecKeyframeSeconds,
                 RecAudioBitrateKbps = f.RecAudioBitrateKbps, RecScalePercent = f.RecScalePercent,
-                RecShowCursor = f.RecShowCursor, RecCountdownSeconds = f.RecCountdownSeconds,
+                RecShowCursor = f.RecShowCursor, RecSmoothMotion = f.RecSmoothMotion, RecCountdownSeconds = f.RecCountdownSeconds,
                 RecMaxDurationSeconds = f.RecMaxDurationSeconds, RecGifColors = f.RecGifColors,
                 RecGifDither = f.RecGifDither, RecGifDitherStrength = f.RecGifDitherStrength,
                 RecGifLoopCount = f.RecGifLoopCount,
@@ -454,6 +454,7 @@ public sealed class RecordingSession
                 _recorder = new RegionRecorder(_captureMonitor, MultiMonitorRecording.ToMonitorRelative(selectionAbs, _captureMonitor), _targetFps, _fixedToneMapOpts);
                 _recorder.Faulted += OnRecorderFaulted;
                 _recorder.SetShowCursor(_recOptions.ShowCursor);
+                _recorder.SetSmoothMotion(_recOptions.SmoothMotion);
             }
             // A spanning take's recorders start below, once the encoder can take frames.
 
@@ -606,6 +607,7 @@ public sealed class RecordingSession
                 ComputeFixedToneMapOpts(dest));
             next.Faulted += OnRecorderFaulted;
             next.SetShowCursor(_recOptions.ShowCursor);
+            next.SetSmoothMotion(_recOptions.SmoothMotion);
             next.Paused = _paused; // a handoff while reviewing must not start capturing
             next.Start();
         }
@@ -647,6 +649,7 @@ public sealed class RecordingSession
                 recorders[i] = new RegionRecorder(slots[i].Monitor, slots[i].MonitorRelativeCrop, _targetFps, slots[i].ToneMap);
                 recorders[i].Faulted += OnRecorderFaulted;
                 recorders[i].SetShowCursor(_recOptions.ShowCursor);
+                recorders[i].SetSmoothMotion(_recOptions.SmoothMotion);
                 recorders[i].Paused = _paused;
             }
             foreach (var r in recorders)

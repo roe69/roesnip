@@ -787,6 +787,62 @@ internal sealed unsafe class HdrScreenCastStream : IScreenCastStream
         return true;
     }
 
+    public IRegionBlend? CreateBlend(int width, int height, int monitorWidth, int monitorHeight, ToneMapOptions toneMap)
+    {
+        var (bw, bh) = BufferSize;
+        if (bw != monitorWidth || bh != monitorHeight || width > bw || height > bh) return null;
+        var blend = _owner.Gl.CreateBlend(width, height, out string why);
+        if (blend is not null) return new RegionBlend(this, blend, toneMap, monitorWidth, monitorHeight);
+        FileLog.Write($"RoeSnip: motion blend unavailable ({why}); recording whole frames only");
+        return null;
+    }
+
+    private sealed class RegionBlend : IRegionBlend
+    {
+        private readonly HdrScreenCastStream _stream;
+        private readonly DmaBufGl.Blend _blend;
+        private readonly ToneMapOptions _toneMap;
+        private readonly MonitorInfo _monitor;
+
+        public RegionBlend(HdrScreenCastStream stream, DmaBufGl.Blend blend, ToneMapOptions toneMap, int monitorWidth, int monitorHeight)
+        {
+            _stream = stream;
+            _blend = blend;
+            _toneMap = toneMap;
+            _monitor = new MonitorInfo(0, "hdr", "hdr", new RectPhysical(0, 0, monitorWidth, monitorHeight),
+                96, 96, 1.0, true, PqBt2020.ReferenceWhiteNits, 1000.0, false);
+        }
+
+        public bool Load(int left, int top, out long sequence, out long presentedNs)
+        {
+            sequence = _stream.Sequence;
+            presentedNs = 0;
+            lock (_stream._gate)
+            {
+                if (_stream._target is not { } t || t.Width != _monitor.BoundsPx.Width || t.Height != _monitor.BoundsPx.Height) return false;
+                left = Math.Clamp(left, 0, t.Width - _blend.Width);
+                top = Math.Clamp(top, 0, t.Height - _blend.Height);
+                if (Report(_stream._owner.Gl.BlendLoad(_blend, t, left, top, _stream.Is8Bit, _toneMap, _monitor))) return false;
+                presentedNs = t.ReadPresentedNs;
+                return true;
+            }
+        }
+
+        public void Add(float held, float next) => _stream._owner.Gl.BlendAdd(_blend, held, next);
+
+        public void Swap() => _stream._owner.Gl.BlendSwap(_blend);
+
+        public bool Finish(byte[]? dest) => !Report(_stream._owner.Gl.BlendFinish(_blend, dest));
+
+        private static bool Report(string? error)
+        {
+            if (error is not null) FileLog.Write($"RoeSnip: motion blend failed ({error}); recording whole frames only");
+            return error is not null;
+        }
+
+        public void Dispose() => _stream._owner.Gl.DestroyBlend(_blend);
+    }
+
     private byte[]? _rawBuffer;
     private byte[]? _halfBuffer;
 

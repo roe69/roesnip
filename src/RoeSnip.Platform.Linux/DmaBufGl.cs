@@ -15,7 +15,7 @@ namespace RoeSnip.Platform.Linux;
 /// Each stream gets a <see cref="Target"/>: an RGBA16F texture/FBO the newest frame is copied into
 /// (one GPU draw, so the PipeWire buffer is requeued at once and never pinned). A capture reads that
 /// texture back, so a snapshot costs one readback, not one per damage frame.</summary>
-internal sealed unsafe class DmaBufGl : IDisposable
+internal sealed unsafe partial class DmaBufGl : IDisposable
 {
     private const string EglLib = "libEGL.so.1", GlLib = "libGLESv2.so.2";
 
@@ -545,6 +545,17 @@ internal sealed unsafe class DmaBufGl : IDisposable
     private string? ToneMapOnThread(Target t, int x, int y, int width, int height, ToneMapOptions opts,
         MonitorInfo monitor, byte[] dest)
     {
+        if (ToneRenderOnThread(t, x, y, width, height, opts, monitor) is { } failed) return failed;
+        fixed (byte* d = dest) glReadPixels(0, 0, width, height, Rgba, UnsignedByte, (IntPtr)d);
+        t.ReadPresentedNs = t.PresentedNs;
+        int err = glGetError();
+        return err != 0 ? $"GL error 0x{err:X} in the recording tone map" : null;
+    }
+
+    /// <summary>Tone-maps the region into <see cref="Target.ToneFbo"/> (left bound) without reading it back.</summary>
+    private string? ToneRenderOnThread(Target t, int x, int y, int width, int height, ToneMapOptions opts,
+        MonitorInfo monitor)
+    {
         if (_toneProgram == 0 && _toneError is null)
         {
             _toneError = BuildToneProgram();
@@ -594,10 +605,7 @@ internal sealed unsafe class DmaBufGl : IDisposable
         glUniform1f(glGetUniformLocation(_toneProgram, "peak"), (float)peak);
         glUniform1i(glGetUniformLocation(_toneProgram, "passThrough"), passThrough ? 1 : 0);
         glDrawArrays(Triangles, 0, 3);
-        fixed (byte* d = dest) glReadPixels(0, 0, width, height, Rgba, UnsignedByte, (IntPtr)d);
-        t.ReadPresentedNs = t.PresentedNs;
-        int err = glGetError();
-        return err != 0 ? $"GL error 0x{err:X} in the recording tone map" : null;
+        return null;
     }
 
     private string? BuildToneProgram()

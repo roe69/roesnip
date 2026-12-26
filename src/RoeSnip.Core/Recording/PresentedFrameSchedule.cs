@@ -450,6 +450,25 @@ public struct PresentedFrameSchedule
         return _gridStamp + k * _gridStep;
     }
 
+    /// <summary>False before the first frame and after <see cref="Restart"/>.</summary>
+    public readonly bool Started => _started;
+
+    /// <summary>Stamp clock minus presentation clock, fixed when the take starts or resumes.</summary>
+    public readonly long Offset => _offset;
+
+    public readonly long LastStamp => _lastStamp;
+
+    /// <summary>A blended frame (<see cref="MotionBlendClock"/>) was written at <paramref name="stamp"/>:
+    /// picking continues after it, on a fresh grid.</summary>
+    public void NoteBlended(long stamp)
+    {
+        _lastStamp = Math.Max(_lastStamp, stamp);
+        _nextDue = _lastStamp + _interval;
+        _gridValid = false;
+        _anchor = 0;
+        _contentAnchor = 0;
+    }
+
     /// <summary>The next accepted frame is stamped "now" (call while paused: content presented
     /// during the pause must not land before the pause on the media clock).</summary>
     public void Restart() => _started = false;

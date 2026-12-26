@@ -17,6 +17,7 @@ public static class RecordingOptionsJson
         ["audioBitrateKbps"] = o.AudioBitrateKbps,
         ["scalePercent"] = o.ScalePercent,
         ["showCursor"] = o.ShowCursor,
+        ["smoothMotion"] = o.SmoothMotion,
         ["countdownSeconds"] = o.CountdownSeconds,
         ["maxDurationSeconds"] = o.MaxDurationSeconds,
         ["gifColors"] = o.GifColors,
@@ -61,6 +62,10 @@ public static class RecordingOptionsJson
                 case "showCursor":
                     if (node is not JsonValue bv || !bv.TryGetValue(out bool show)) return Bad(key, "true|false");
                     o = o with { ShowCursor = show };
+                    break;
+                case "smoothMotion":
+                    if (node is not JsonValue sv || !sv.TryGetValue(out bool smooth)) return Bad(key, "true|false");
+                    o = o with { SmoothMotion = smooth };
                     break;
                 case "keyframeSeconds":
                     if (!TryNumber(node, out double ks)) return Bad(key, "a number");
