@@ -13,7 +13,7 @@ public static class SpaPod
     public const uint TypeId = 3, TypeInt = 4, TypeLong = 5, TypeRectangle = 10, TypeFraction = 11, TypeObject = 15, TypeChoice = 19;
     public const uint ObjectFormat = 0x40003, ObjectParamBuffers = 0x40004, ObjectParamMeta = 0x40005;
     public const uint ParamEnumFormat = 3, ParamFormat = 4, ParamBuffers = 5, ParamMeta = 6;
-    public const uint KeyMediaType = 1, KeyMediaSubtype = 2, KeyVideoFormat = 0x20001, KeyVideoSize = 0x20003, KeyVideoFramerate = 0x20004;
+    public const uint KeyMediaType = 1, KeyMediaSubtype = 2, KeyVideoFormat = 0x20001, KeyVideoSize = 0x20003, KeyVideoFramerate = 0x20004, KeyVideoMaxFramerate = 0x20005;
     public const uint KeyVideoModifier = 0x20002, KeyVideoTransfer = 0x2000E, KeyVideoPrimaries = 0x2000F;
     public const uint KeyBuffersBuffers = 1, KeyBuffersBlocks = 2, KeyBuffersDataType = 6;
     public const uint ChoiceFlags = 4;
@@ -53,7 +53,7 @@ public static class SpaPod
 
     /// <summary>EnumFormat for the 8-bit snapshot consumer: BGRx or BGRA (mutter's native layouts), any
     /// size, no modifier, so the node answers with memfd/SHM buffers.</summary>
-    public static byte[] SdrEnumFormat()
+    public static byte[] SdrEnumFormat(bool everyFrame = false)
     {
         var w = new Writer();
         w.BeginObject(ObjectFormat, ParamEnumFormat);
@@ -65,6 +65,7 @@ public static class SpaPod
         w.Choice(ChoiceRange, TypeRectangle, 8, new uint[] { 1920, 1080, 1, 1, 16384, 16384 });
         w.Prop(KeyVideoFramerate);
         w.Choice(ChoiceRange, TypeFraction, 8, new uint[] { 0, 1, 0, 1, 1000, 1 });
+        if (everyFrame) NoRateLimit(w);
         return w.EndObject();
     }
 
@@ -84,14 +85,26 @@ public static class SpaPod
     /// <summary>EnumFormat for GNOME 50's HDR stream: RGBA_F16, PQ (SMPTE 2084) BT.2020, DMA-BUF only
     /// (a mandatory, not-yet-fixated modifier list; mutter fixates it and answers with a Format). The
     /// memfd path of HDR formats paints 8-bit garbage, so no modifier-less variant is offered.</summary>
-    public static byte[] HdrEnumFormat(IReadOnlyList<ulong> modifiers) => DmaBufEnumFormat(modifiers, true);
+    public static byte[] HdrEnumFormat(IReadOnlyList<ulong> modifiers, bool everyFrame = false)
+        => DmaBufEnumFormat(modifiers, true, everyFrame);
 
     /// <summary>EnumFormat for an 8-bit BGRx DMA-BUF consumer (mandatory modifier list, no colorimetry).
     /// Mutter records a DMA-BUF stream inside the paint it queues on wake; a memfd stream waits for a
     /// later idle callback and gets no frame at all while the monitor shows an unchanged scanout.</summary>
-    public static byte[] SdrDmaBufEnumFormat(IReadOnlyList<ulong> modifiers) => DmaBufEnumFormat(modifiers, false);
+    public static byte[] SdrDmaBufEnumFormat(IReadOnlyList<ulong> modifiers, bool everyFrame = false)
+        => DmaBufEnumFormat(modifiers, false, everyFrame);
 
-    private static byte[] DmaBufEnumFormat(IReadOnlyList<ulong> modifiers, bool hdr)
+    /// <summary>Asks for no frame-rate limit. Mutter offers maxFramerate as a range up to the refresh rate and
+    /// then skips every frame that comes a microsecond "too early" for it (about 1 in 4, recorded a refresh
+    /// late); it has no limiter when the agreed value's numerator is 0. 0/0 is the one fraction with that
+    /// numerator that PipeWire's cross-multiplied comparison finds inside the range. Offered first, with
+    /// the plain format after it for a compositor or PipeWire that disagrees.</summary>
+    private static void NoRateLimit(Writer w)
+    {
+        w.Prop(KeyVideoMaxFramerate); w.Fraction(0, 0);
+    }
+
+    private static byte[] DmaBufEnumFormat(IReadOnlyList<ulong> modifiers, bool hdr, bool everyFrame)
     {
         var words = new List<uint>();
         void Long(ulong v) { words.Add((uint)v); words.Add((uint)(v >> 32)); }
@@ -108,6 +121,7 @@ public static class SpaPod
         w.Choice(ChoiceRange, TypeRectangle, 8, new uint[] { 1920, 1080, 1, 1, 16384, 16384 });
         w.Prop(KeyVideoFramerate);
         w.Choice(ChoiceRange, TypeFraction, 8, new uint[] { 0, 1, 0, 1, 1000, 1 });
+        if (everyFrame) NoRateLimit(w);
         if (hdr)
         {
             w.Prop(KeyVideoTransfer); w.Id(TransferSmpte2084);
@@ -268,6 +282,8 @@ public static class SpaPod
         public void Prop(uint key, uint flags = 0) { U(key); U(flags); }
 
         public void Id(uint value) { U(4); U(TypeId); U(value); U(0); }
+
+        public void Fraction(uint num, uint denom) { U(8); U(TypeFraction); U(num); U(denom); }
 
         public void Int(int value) { U(4); U(TypeInt); U((uint)value); U(0); }
 

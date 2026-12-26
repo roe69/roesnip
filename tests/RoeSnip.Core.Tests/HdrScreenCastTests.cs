@@ -179,6 +179,26 @@ public class HdrScreenCastTests
     }
 
     [Fact]
+    public void EveryFrameVariantsAskForARateOfZeroOverZero()
+    {
+        // Prop key 0x20005 (maxFramerate), flags 0, then a plain 8-byte Fraction 0/0.
+        byte[] expected = new uint[] { SpaPod.KeyVideoMaxFramerate, 0, 8, SpaPod.TypeFraction, 0, 0 }.SelectMany(BitConverter.GetBytes).ToArray();
+        ulong[] modifiers = { 0x0300000000606010UL };
+        foreach (var (every, plain) in new[]
+        {
+            (SpaPod.SdrEnumFormat(true), SpaPod.SdrEnumFormat()),
+            (SpaPod.SdrDmaBufEnumFormat(modifiers, true), SpaPod.SdrDmaBufEnumFormat(modifiers)),
+            (SpaPod.HdrEnumFormat(modifiers, true), SpaPod.HdrEnumFormat(modifiers)),
+        })
+        {
+            Assert.True(every.AsSpan().IndexOf(expected) > 0);
+            Assert.True(plain.AsSpan().IndexOf(expected) < 0);
+            Assert.Equal(every.Length - 8, (int)BitConverter.ToUInt32(every, 0));
+            Assert.True(SpaPod.TryReadVideoFormat(every, out _));
+        }
+    }
+
+    [Fact]
     public void DmaBufBuffersParamIsAnAlignedObject()
     {
         byte[] pod = SpaPod.DmaBufBuffersParam();

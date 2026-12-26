@@ -260,12 +260,15 @@ internal sealed unsafe class HdrScreenCastStream : IScreenCastStream
         if (_stream == IntPtr.Zero) return "pw_stream_new failed";
         _self = GCHandle.Alloc(this);
         pw_stream_add_listener(_stream, _hook, _events, GCHandle.ToIntPtr(_self));
-        byte[] format = Is8Bit ? SpaPod.SdrDmaBufEnumFormat(modifiers) : SpaPod.HdrEnumFormat(modifiers);
-        fixed (byte* f = format)
+        byte[] every = Is8Bit ? SpaPod.SdrDmaBufEnumFormat(modifiers, true) : SpaPod.HdrEnumFormat(modifiers, true);
+        byte[] plain = Is8Bit ? SpaPod.SdrDmaBufEnumFormat(modifiers) : SpaPod.HdrEnumFormat(modifiers);
+        fixed (byte* e = every)
+        fixed (byte* f = plain)
         {
-            IntPtr* list = stackalloc IntPtr[1];
-            list[0] = (IntPtr)f;
-            int rc = pw_stream_connect(_stream, 0 /* input */, Geometry.NodeId, FlagAutoconnect | FlagDontReconnect, list, 1);
+            IntPtr* list = stackalloc IntPtr[2];
+            list[0] = (IntPtr)e;
+            list[1] = (IntPtr)f;
+            int rc = pw_stream_connect(_stream, 0 /* input */, Geometry.NodeId, FlagAutoconnect | FlagDontReconnect, list, 2);
             if (rc < 0) return $"pw_stream_connect returned {rc}";
         }
         return null;
@@ -757,6 +760,16 @@ internal sealed unsafe class HdrScreenCastStream : IScreenCastStream
             int top = same ? Math.Clamp(srcTop, 0, Math.Max(0, bh - outHeight)) : 0;
             int w = same ? Math.Min(outWidth, bw - left) : bw;
             int h = same ? Math.Min(outHeight, bh - top) : bh;
+            if (same && w == outWidth && h == outHeight && dest.Length >= w * h * 4 && _owner.Gl.ReadsBgra && !_bgraOff)
+            {
+                // The imported BGRx frame samples as alpha 1, so the bytes are final as they come.
+                if (_owner.Gl.ReadBytes(_target, left, top, w, h, dest, bgra: true) is null)
+                {
+                    presentedNs = _target.ReadPresentedNs;
+                    return true;
+                }
+                _bgraOff = true;
+            }
             if (_rawBuffer is null || _rawBuffer.Length != w * h * 4) _rawBuffer = new byte[w * h * 4];
             if (_owner.Gl.ReadBytes(_target, left, top, w, h, _rawBuffer) is not null) return false;
             presentedNs = _target.ReadPresentedNs;
@@ -843,6 +856,7 @@ internal sealed unsafe class HdrScreenCastStream : IScreenCastStream
         public void Dispose() => _stream._owner.Gl.DestroyBlend(_blend);
     }
 
+    private bool _bgraOff;
     private byte[]? _rawBuffer;
     private byte[]? _halfBuffer;
 

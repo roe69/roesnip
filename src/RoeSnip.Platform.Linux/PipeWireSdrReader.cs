@@ -211,13 +211,15 @@ internal sealed unsafe class ShmScreenCastStream : IScreenCastStream
         if (_stream == IntPtr.Zero) return "pw_stream_new failed";
         _self = GCHandle.Alloc(this);
         pw_stream_add_listener(_stream, _hook, _events, GCHandle.ToIntPtr(_self));
-        byte[] format = SpaPod.SdrEnumFormat();
-        fixed (byte* f = format)
+        byte[] every = SpaPod.SdrEnumFormat(everyFrame: true), plain = SpaPod.SdrEnumFormat();
+        fixed (byte* e = every)
+        fixed (byte* f = plain)
         {
-            IntPtr* list = stackalloc IntPtr[1];
-            list[0] = (IntPtr)f;
+            IntPtr* list = stackalloc IntPtr[2];
+            list[0] = (IntPtr)e;
+            list[1] = (IntPtr)f;
             int rc = pw_stream_connect(_stream, 0 /* input */, Geometry.NodeId,
-                FlagAutoconnect | FlagMapBuffers | FlagDontReconnect, list, 1);
+                FlagAutoconnect | FlagMapBuffers | FlagDontReconnect, list, 2);
             if (rc < 0) return $"pw_stream_connect returned {rc}";
         }
         return null;

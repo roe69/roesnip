@@ -2,20 +2,30 @@
 # Test animation for recording smoothness: a white bar moving STEP px per frame-clock tick on black,
 # plus a binary tick counter row (16 cells at y=700) so a decoder can read which tick each frame shows.
 # tick_anim.py [fps]: with fps the picture advances that often instead (a game slower than the monitor).
-import sys
+# tick_anim.py --busy: a scrolling noise picture behind the bar, the worst case for the encoders.
+import os, sys
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Graphene", "1.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gtk, Gdk, Graphene
+from gi.repository import Gtk, Gdk, GLib, Graphene
 
 STEP = 8
-FPS = float(sys.argv[1]) if len(sys.argv) > 1 else 0
+BUSY = "--busy" in sys.argv
+args = [a for a in sys.argv[1:] if a != "--busy"]
+FPS = float(args[0]) if args else 0
 BLACK = Gdk.RGBA(); BLACK.parse("black")
 WHITE = Gdk.RGBA(); WHITE.parse("white")
 
 def rect(x, y, w, h):
     r = Graphene.Rect(); r.init(x, y, w, h); return r
+
+def noise(w, h):
+    # Smooth coloured blobs, not white noise: about as hard to encode as game footage.
+    from PIL import Image
+    small = Image.frombytes("RGB", (w // 8, h // 8), os.urandom((w // 8) * (h // 8) * 3))
+    big = small.resize((w, h), Image.BICUBIC)
+    return Gdk.MemoryTexture.new(w, h, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(big.tobytes()), w * 3)
 
 class Anim(Gtk.Widget):
     def __init__(self):
@@ -34,6 +44,10 @@ class Anim(Gtk.Widget):
     def do_snapshot(self, snap):
         w, h = self.get_width(), self.get_height()
         snap.append_color(BLACK, rect(0, 0, w, h))
+        if BUSY:
+            if not hasattr(self, "noise"):
+                self.noise = noise(w * 2, h)
+            snap.append_texture(self.noise, rect(-(self.n * STEP % w), 0, w * 2, h))
         x = (self.n * STEP) % max(1, w - 40)
         snap.append_color(WHITE, rect(x, 200, 40, 400))
         # Still greys and colours: a blended recording must show them exactly like an unblended one.

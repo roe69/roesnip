@@ -41,6 +41,7 @@ internal sealed unsafe partial class DmaBufGl : IDisposable
 
     /// <summary>DRM_FORMAT_XRGB8888 / ARGB8888: memory order B,G,R,x/A (SPA BGRx / BGRA).</summary>
     public const uint FourccXrgb8888 = 0x34325258, FourccArgb8888 = 0x34325241;
+    private const int Bgra = 0x80E1;
     private const int Rgba8 = 0x8058, UnsignedByte = 0x1401;
     public const ulong ModifierInvalid = 0x00FFFFFFFFFFFFFFUL;
 
@@ -58,6 +59,9 @@ internal sealed unsafe partial class DmaBufGl : IDisposable
     private string? _toneError; // set once when the recording shaders fail to build
 
     public string DisplayKind { get; private set; } = "";
+
+    /// <summary>The driver can read an 8-bit target back as B,G,R,A.</summary>
+    public bool ReadsBgra { get; private set; }
 
     private sealed class Job
     {
@@ -215,6 +219,7 @@ internal sealed unsafe partial class DmaBufGl : IDisposable
         }
         _display = dpy;
         _context = ctx;
+        ReadsBgra = (Marshal.PtrToStringAnsi(glGetString(0x1F03)) ?? "").Contains("GL_EXT_read_format_bgra"); // GL_EXTENSIONS
         string? shader = BuildProgram();
         if (shader is not null)
         {
@@ -440,14 +445,16 @@ internal sealed unsafe partial class DmaBufGl : IDisposable
 
     /// <summary>Reads the block at (x, y) of an 8-bit target as tight R,G,B,A bytes into
     /// <paramref name="dest"/>. Null on success, else the reason.</summary>
-    public string? ReadBytes(Target t, int x, int y, int width, int height, byte[] dest)
+    /// <remarks>With <paramref name="bgra"/> the driver swaps to B,G,R,A while copying
+    /// (EXT_read_format_bgra); check <see cref="ReadsBgra"/> first.</remarks>
+    public string? ReadBytes(Target t, int x, int y, int width, int height, byte[] dest, bool bgra = false)
     {
         string? error = null;
         Invoke(() =>
         {
             glBindFramebuffer(Framebuffer, t.Fbo);
             glPixelStorei(0x0D05, 1); // GL_PACK_ALIGNMENT
-            fixed (byte* d = dest) glReadPixels(x, y, width, height, Rgba, UnsignedByte, (IntPtr)d);
+            fixed (byte* d = dest) glReadPixels(x, y, width, height, bgra ? Bgra : Rgba, UnsignedByte, (IntPtr)d);
             t.ReadPresentedNs = t.PresentedNs;
             int err = glGetError();
             if (err != 0) error = $"GL error 0x{err:X} reading the frame back";
@@ -730,6 +737,7 @@ internal sealed unsafe partial class DmaBufGl : IDisposable
     [DllImport(GlLib)] private static extern void glReadPixels(int x, int y, int w, int h, int format, int type, IntPtr data);
     [DllImport(GlLib)] private static extern void glBlitFramebuffer(int sx0, int sy0, int sx1, int sy1, int dx0, int dy0, int dx1, int dy1, int mask, int filter);
     [DllImport(GlLib)] private static extern void glPixelStorei(int pname, int param);
+    [DllImport(GlLib)] private static extern IntPtr glGetString(int name);
     [DllImport(GlLib)] private static extern void glFinish();
     [DllImport(GlLib)] private static extern int glGetError();
     [DllImport(GlLib)] private static extern void glGetIntegerv(int pname, int* data);
