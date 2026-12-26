@@ -72,4 +72,9 @@
     <ProjectReference Include="..\RoeSnip.Core\RoeSnip.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- The recording motion blend (Direct3D) is one file shared with the Avalonia app's Windows backend. -->
+    <Compile Include="..\RoeSnip.Platform.Windows\RegionMotionBlend.cs" Link="Recording\RegionMotionBlend.cs" />
+  </ItemGroup>
+
 </Project>

@@ -147,6 +147,7 @@ public partial class SettingsWindow : Window
         SelectTag(RecAudioCombo, o.AudioBitrateKbps.ToString(CultureInfo.InvariantCulture), $"{o.AudioBitrateKbps} kbps");
         SelectTag(RecScaleCombo, o.ScalePercent.ToString(CultureInfo.InvariantCulture), $"{o.ScalePercent}%");
         RecShowCursorCheck.IsChecked = o.ShowCursor;
+        RecSmoothMotionCheck.IsChecked = o.SmoothMotion;
         SelectTag(RecCountdownCombo, o.CountdownSeconds.ToString(CultureInfo.InvariantCulture), $"{o.CountdownSeconds} s");
         SelectTag(RecMaxDurationCombo, o.MaxDurationSeconds.ToString(CultureInfo.InvariantCulture), $"{o.MaxDurationSeconds} s");
         SelectTag(RecGifColorsCombo, o.GifColors.ToString(CultureInfo.InvariantCulture), o.GifColors.ToString(CultureInfo.InvariantCulture));
@@ -172,6 +173,7 @@ public partial class SettingsWindow : Window
             RecAudioBitrateKbps = TagInt(RecAudioCombo, s.RecAudioBitrateKbps),
             RecScalePercent = TagInt(RecScaleCombo, s.RecScalePercent),
             RecShowCursor = RecShowCursorCheck.IsChecked != false,
+            RecSmoothMotion = RecSmoothMotionCheck.IsChecked != false,
             RecCountdownSeconds = TagInt(RecCountdownCombo, s.RecCountdownSeconds),
             RecMaxDurationSeconds = TagInt(RecMaxDurationCombo, s.RecMaxDurationSeconds),
             RecGifColors = TagInt(RecGifColorsCombo, s.RecGifColors),

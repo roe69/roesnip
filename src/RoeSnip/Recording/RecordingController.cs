@@ -621,7 +621,7 @@ internal sealed class RecordingSession
         RegionRecorder newRecorder;
         try
         {
-            newRecorder = new RegionRecorder(destMonitor, MultiMonitorRecording.ToMonitorRelative(clamped, destMonitor), _targetFps) { ShowCursor = _recOptions.ShowCursor };
+            newRecorder = new RegionRecorder(destMonitor, MultiMonitorRecording.ToMonitorRelative(clamped, destMonitor), _targetFps) { ShowCursor = _recOptions.ShowCursor, SmoothMotion = _recOptions.SmoothMotion };
             newRecorder.Faulted += OnRecorderFaulted;
             // Carry the session's own pause state onto the new recorder BEFORE Start() - a handoff
             // can happen while Reviewing (the recorder stays alive, paused, so Resume can continue
@@ -877,7 +877,7 @@ internal sealed class RecordingSession
             newRecorders = new RegionRecorder[builtSlots.Length];
             for (int i = 0; i < builtSlots.Length; i++)
             {
-                var r = new RegionRecorder(builtSlots[i].Monitor, builtSlots[i].MonitorRelativeCrop, _targetFps) { ShowCursor = _recOptions.ShowCursor };
+                var r = new RegionRecorder(builtSlots[i].Monitor, builtSlots[i].MonitorRelativeCrop, _targetFps) { ShowCursor = _recOptions.ShowCursor, SmoothMotion = _recOptions.SmoothMotion };
                 r.Faulted += OnRecorderFaulted;
                 r.Paused = _paused; // carry the session's own pause state, same reason HandoffToMonitor does
                 newRecorders[i] = r;
@@ -970,7 +970,7 @@ internal sealed class RecordingSession
                 RecRateControl = f.RecRateControl, RecQuality = f.RecQuality, RecBitrateKbps = f.RecBitrateKbps,
                 RecEncoder = f.RecEncoder, RecKeyframeSeconds = f.RecKeyframeSeconds,
                 RecAudioBitrateKbps = f.RecAudioBitrateKbps, RecScalePercent = f.RecScalePercent,
-                RecShowCursor = f.RecShowCursor, RecCountdownSeconds = f.RecCountdownSeconds,
+                RecShowCursor = f.RecShowCursor, RecSmoothMotion = f.RecSmoothMotion, RecCountdownSeconds = f.RecCountdownSeconds,
                 RecMaxDurationSeconds = f.RecMaxDurationSeconds, RecGifColors = f.RecGifColors,
                 RecGifDither = f.RecGifDither, RecGifDitherStrength = f.RecGifDitherStrength,
                 RecGifLoopCount = f.RecGifLoopCount,
@@ -1060,7 +1060,7 @@ internal sealed class RecordingSession
             {
                 _monitor = intersecting[0];
                 _fixedToneMapOpts = ComputeFixedToneMapOpts(_monitor);
-                _recorder = new RegionRecorder(_monitor, MultiMonitorRecording.ToMonitorRelative(_selectionPx, _monitor), _targetFps) { ShowCursor = _recOptions.ShowCursor };
+                _recorder = new RegionRecorder(_monitor, MultiMonitorRecording.ToMonitorRelative(_selectionPx, _monitor), _targetFps) { ShowCursor = _recOptions.ShowCursor, SmoothMotion = _recOptions.SmoothMotion };
                 _recorder.Faulted += OnRecorderFaulted;
             }
             // Spanning's own RegionRecorder set is built further down (StartSpanningRecorders),
@@ -1203,7 +1203,7 @@ internal sealed class RecordingSession
         {
             for (int i = 0; i < slots.Length; i++)
             {
-                var r = new RegionRecorder(slots[i].Monitor, slots[i].MonitorRelativeCrop, _targetFps) { ShowCursor = _recOptions.ShowCursor };
+                var r = new RegionRecorder(slots[i].Monitor, slots[i].MonitorRelativeCrop, _targetFps) { ShowCursor = _recOptions.ShowCursor, SmoothMotion = _recOptions.SmoothMotion };
                 r.Faulted += OnRecorderFaulted;
                 recorders[i] = r;
             }

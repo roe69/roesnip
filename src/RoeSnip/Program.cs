@@ -236,6 +236,7 @@ public sealed record RoeSnipSettings : RoeSnip.Core.Recording.IRecordingOptionSe
     public int RecAudioBitrateKbps { get; init; } = 160;
     public int RecScalePercent { get; init; } = 100;
     public bool RecShowCursor { get; init; } = true;
+    public bool RecSmoothMotion { get; init; } = true;
     public int RecCountdownSeconds { get; init; } = 0;
     public int RecMaxDurationSeconds { get; init; } = 0;    // 0 = no limit
     public int RecGifColors { get; init; } = 0;             // 0 = the size tier's own

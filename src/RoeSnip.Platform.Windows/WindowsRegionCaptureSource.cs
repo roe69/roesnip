@@ -78,6 +78,9 @@ public sealed class WindowsRegionCaptureSource : IRegionCaptureSource
     private int _ringWriteIndex;    // next slot CopySubresourceRegion writes into
     private long _copyCount;        // total copies issued this session; copy #0 has no prior slot to read
     private PresentedFrameSchedule _schedule; // guarded by _gpuLock, see OnFrameArrived
+    private readonly RegionMotionBlend _blend; // guarded by _gpuLock
+    private readonly System.Threading.Timer _blendTimer; // runs only while _blend does
+    private readonly int _blendIntervalMs;
     private int _disposed;
 
     /// <summary>Set/cleared by RecordingController on the UI thread. While true, OnFrameArrived
@@ -87,6 +90,9 @@ public sealed class WindowsRegionCaptureSource : IRegionCaptureSource
 
     private volatile bool _showCursor = true;
     public void SetShowCursor(bool show) => _showCursor = show;
+
+    private volatile bool _smoothMotion = true;
+    public void SetSmoothMotion(bool smooth) => _smoothMotion = smooth;
 
     public event Action<Exception>? Faulted;
 
@@ -98,7 +104,11 @@ public sealed class WindowsRegionCaptureSource : IRegionCaptureSource
         _regionHeight = selectionPx.Height;
         _originPacked = Pack(selectionPx.Left, selectionPx.Top);
         _schedule = new PresentedFrameSchedule(Math.Max(1, targetFps), System.Diagnostics.Stopwatch.Frequency);
-        _queue = Channel.CreateBounded<RegionCaptureFrame>(new BoundedChannelOptions(3)
+        _blend = new RegionMotionBlend(_resources.D3dDevice, _regionWidth, _regionHeight, Math.Max(1, targetFps),
+            (texture, stamp) => StoreInRing(texture, null, stamp));
+        _blendIntervalMs = Math.Max(5, 1000 / Math.Max(1, targetFps));
+        _blendTimer = new System.Threading.Timer(_ => OnBlendTick());
+        _queue = Channel.CreateBounded<RegionCaptureFrame>(new BoundedChannelOptions(Math.Max(3, targetFps / 12)) // a blend can finish several frames at once
         {
             FullMode = BoundedChannelFullMode.DropOldest, // never block the WGC callback thread
             SingleReader = true,
@@ -160,6 +170,7 @@ public sealed class WindowsRegionCaptureSource : IRegionCaptureSource
 
             if (Paused)
             {
+                _blend.Finish(System.Diagnostics.Stopwatch.GetTimestamp(), ref _schedule);
                 _schedule.Restart();
                 return; // paused take - no GPU readback, no frame enters the queue
             }
@@ -175,56 +186,91 @@ public sealed class WindowsRegionCaptureSource : IRegionCaptureSource
             long now = System.Diagnostics.Stopwatch.GetTimestamp();
             long presented = (long)(frame.SystemRelativeTime.Ticks * (System.Diagnostics.Stopwatch.Frequency / 1e7));
             _schedule.Observe(presented, now); // WGC calls back once per presented frame
-            if (!_schedule.IsDue(presented, now))
-            {
-                return; // throttled - frame.Dispose() via the using above, no GPU work done
-            }
-            long stamp = _schedule.Accept(presented, now);
-
             try
             {
                 using var surfaceTexture = WgcCapturer.GetTextureForSurface(frame.Surface);
-                var srcDesc = surfaceTexture.Description;
-                var context = _resources.D3dDevice.ImmediateContext;
-
-                if (_stagingRing[0] is null)
-                {
-                    _stagingFormat = srcDesc.Format;
-                    for (int i = 0; i < StagingRingSize; i++)
-                    {
-                        _stagingRing[i] = CreateRegionStagingTexture(srcDesc.Format);
-                    }
-                }
-
                 long packed = Volatile.Read(ref _originPacked);
                 int originLeft = (int)(packed >> 32), originTop = (int)(uint)packed;
                 var box = new Box(
                     originLeft, originTop, 0,
                     originLeft + _regionWidth, originTop + _regionHeight, 1);
 
-                // Issue THIS frame's copy into the NEXT ring slot - GPU-async, no Map here. The slot
-                // actually read back below (if any) is the PREVIOUS one: it was copied a whole
-                // callback ago, giving the GPU roughly a monitor frame's worth of wall-clock time to
-                // finish that earlier copy, so its Map call doesn't block.
-                int writeSlot = _ringWriteIndex;
-                context.CopySubresourceRegion(_stagingRing[writeSlot], 0, 0, 0, 0, surfaceTexture, 0, box);
-                _stagingTimestamps[writeSlot] = stamp;
-                long thisCopyIndex = _copyCount++;
-                _ringWriteIndex = (writeSlot + 1) % StagingRingSize;
-
-                if (thisCopyIndex == 0)
+                // A source faster than the take: every frame is blended, none is picked or dropped.
+                if (_smoothMotion)
                 {
-                    return; // very first copy this session - no older slot to read back yet
+                    bool running = _blend.Running;
+                    if (_blend.Frame(surfaceTexture, box, presented, now, ref _schedule))
+                    {
+                        if (!running) _blendTimer.Change(_blendIntervalMs, _blendIntervalMs);
+                        return;
+                    }
                 }
-
-                int readSlot = (writeSlot + StagingRingSize - 1) % StagingRingSize;
-                ReadRingSlot(readSlot, srcDesc.Format, context);
+                if (!_schedule.IsDue(presented, now))
+                {
+                    return; // throttled - frame.Dispose() via the using above, no GPU work done
+                }
+                StoreInRing(surfaceTexture, box, _schedule.Accept(presented, now));
             }
             catch (Exception ex)
             {
                 // Belt-and-braces: an unhandled exception on this WGC callback thread can crash the
                 // process outright. Hand the failure to the owner instead, which stops the recording
                 // cleanly with whatever was already captured.
+                Faulted?.Invoke(ex);
+            }
+        }
+    }
+
+    /// <summary>Copies a frame (<paramref name="box"/> null: all of it) into the ring and reads the
+    /// previous one back. Caller holds _gpuLock.</summary>
+    private void StoreInRing(ID3D11Texture2D source, Box? box, long stamp)
+    {
+        var context = _resources.D3dDevice.ImmediateContext;
+        Format format = source.Description.Format;
+
+        if (_stagingRing[0] is null)
+        {
+            _stagingFormat = format;
+            for (int i = 0; i < StagingRingSize; i++)
+            {
+                _stagingRing[i] = CreateRegionStagingTexture(format);
+            }
+        }
+
+        // Issue THIS frame's copy into the NEXT ring slot - GPU-async, no Map here. The slot
+        // actually read back below (if any) is the PREVIOUS one: it was copied a whole
+        // callback ago, giving the GPU roughly a monitor frame's worth of wall-clock time to
+        // finish that earlier copy, so its Map call doesn't block.
+        int writeSlot = _ringWriteIndex;
+        context.CopySubresourceRegion(_stagingRing[writeSlot], 0, 0, 0, 0, source, 0, box);
+        _stagingTimestamps[writeSlot] = stamp;
+        long thisCopyIndex = _copyCount++;
+        _ringWriteIndex = (writeSlot + 1) % StagingRingSize;
+
+        if (thisCopyIndex == 0)
+        {
+            return; // very first copy this session - no older slot to read back yet
+        }
+
+        int readSlot = (writeSlot + StagingRingSize - 1) % StagingRingSize;
+        ReadRingSlot(readSlot, format, context);
+    }
+
+    /// <summary>WGC goes silent when the screen stops changing: finishes the blend without it.</summary>
+    private void OnBlendTick()
+    {
+        lock (_gpuLock)
+        {
+            if (Volatile.Read(ref _disposed) != 0) return;
+            try
+            {
+                long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                if (Paused) _blend.Finish(now, ref _schedule);
+                else _blend.Tick(now, ref _schedule);
+                if (!_blend.Running) _blendTimer.Change(Timeout.Infinite, Timeout.Infinite);
+            }
+            catch (Exception ex)
+            {
                 Faulted?.Invoke(ex);
             }
         }
@@ -323,6 +369,11 @@ public sealed class WindowsRegionCaptureSource : IRegionCaptureSource
         // until any such in-flight callback has returned.
         lock (_gpuLock)
         {
+            _blendTimer.Dispose();
+            try { _blend.Finish(System.Diagnostics.Stopwatch.GetTimestamp(), ref _schedule); }
+            catch (Exception ex) { FileLog.Write($"RoeSnip: finishing the motion blend on stop failed (non-fatal): {ex.Message}"); }
+            FileLog.Write("RoeSnip: " + _blend.Summary);
+
             // Ring drain: OnFrameArrived deliberately never reads back the slot it JUST copied
             // into - that slot is only read on the NEXT callback. With no next callback coming, the
             // single most recent copy would otherwise be silently discarded, dropping the take's
@@ -343,6 +394,7 @@ public sealed class WindowsRegionCaptureSource : IRegionCaptureSource
                 }
             }
 
+            _blend.Dispose();
             _session?.Dispose();
             _framePool?.Dispose();
             for (int i = 0; i < StagingRingSize; i++)

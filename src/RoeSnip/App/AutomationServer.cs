@@ -761,7 +761,7 @@ internal sealed class AutomationServer
             {
                 RecRateControl = o.RateControl.ToString(), RecQuality = o.Quality, RecBitrateKbps = o.BitrateKbps,
                 RecEncoder = o.Encoder.ToString(), RecKeyframeSeconds = o.KeyframeSeconds,
-                RecAudioBitrateKbps = o.AudioBitrateKbps, RecScalePercent = o.ScalePercent, RecShowCursor = o.ShowCursor,
+                RecAudioBitrateKbps = o.AudioBitrateKbps, RecScalePercent = o.ScalePercent, RecShowCursor = o.ShowCursor, RecSmoothMotion = o.SmoothMotion,
                 RecCountdownSeconds = o.CountdownSeconds, RecMaxDurationSeconds = o.MaxDurationSeconds,
                 RecGifColors = o.GifColors, RecGifDither = o.GifDither?.ToString() ?? "Auto",
                 RecGifDitherStrength = o.GifDitherStrength, RecGifLoopCount = o.GifLoopCount,

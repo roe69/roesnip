@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <TargetFramework>net10.0-windows10.0.22621.0</TargetFramework>
     <RootNamespace>RoeSnip.Platform.Windows.Tests</RootNamespace>
     <Nullable>enable</Nullable>
@@ -20,6 +21,10 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\RoeSnip.Platform.Windows\RoeSnip.Platform.Windows.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- internal, and compiled into both apps the same way -->
+    <Compile Include="..\..\src\RoeSnip.Platform.Windows\RegionMotionBlend.cs" Link="RegionMotionBlend.cs" />
   </ItemGroup>
 
 </Project>
