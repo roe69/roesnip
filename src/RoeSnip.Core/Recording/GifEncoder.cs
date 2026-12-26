@@ -42,9 +42,8 @@ namespace RoeSnip.Core.Recording;
 /// still fits the new painted set within <see cref="GifEncoderOptions.PaletteReuseErrorThreshold"/>,
 /// it is kept byte-for-byte (no octree rebuild, no LUT invalidation) - an unavoidable per-frame LCT
 /// write either way, since this file carries no Global Color Table for any frame to fall back on.
-/// Frame delays are exact-by-construction via a patch-behind scheme: a frame is written with a
-/// provisional delay and PATCHED to its real display duration once the next frame's timestamp is
-/// known (2cs floor - browsers clamp 0/1cs to 10cs). Every 15 media-clock seconds
+/// Frame delays are exact-by-construction: a frame is written once the next frame's timestamp gives its
+/// real display duration (2cs floor - browsers clamp 0/1cs to 10cs). Every 15 media-clock seconds
 /// (<see cref="GifEncoderOptions.EffectiveKeyframeInterval"/>), a frame that would emit anyway
 /// instead re-baselines the WHOLE canvas opaquely (fresh palette, no transparency, baseline reset) -
 /// keyframes only ever piggyback on an emit that was already happening, so a take that never changes
@@ -102,25 +101,15 @@ public sealed class GifEncoder : IDisposable
     private readonly long _timestampTicksPerSecond;
     private readonly GifEncoderOptions _options;
 
-    // ---- Frame-to-frame state, all fixed-size and allocated exactly once (see class doc). ----
     private readonly byte[] _lastPaintedPixelsBgra;   // canvas-sized, SOURCE values of painted pixels
-    private readonly byte[] _indexScratch;             // canvas-sized, one palette index per pixel
-    private readonly byte[] _boxIndexScratch;           // worst-case canvas-sized, box-packed indices
-    private readonly byte[] _paintedPixelScratch;        // worst-case canvas-sized dense BGRA quads
-    private readonly byte[] _paletteBgr;                  // MaxPaletteColors * 3 bytes
-    private readonly GifOctreeQuantizer _quantizer = new();
-    private readonly GifNearestColorLut _lut = new();
-    private readonly GifLzwEncoder _lzw = new();
-    private readonly GifPaletteSeeder? _seeder;           // only with StablePalette
-    private readonly GifDiffusionBuffers? _diffusion;      // only with an error-diffusion dither mode
+    private readonly GifFramePipeline _pipeline;
 
-    private int _paletteColorCount;
     private bool _hasFirstFrame;
     private bool _closed;
 
     private long _lastEmitTimestampTicks;
     private long _lastKeyframeTimestampTicks;
-    private long _lastGceDelayOffset = -1; // file offset of the last frame's GCE delay LE16
+    private GifFramePipeline.Job? _lastJob; // its delay is known once the next frame comes
     private double _delayCarryCs;           // sub-centisecond remainder so rounding never drifts
 
     private GifEncoder(FileStream stream, int width, int height, long timestampTicksPerSecond, GifEncoderOptions options)
@@ -130,21 +119,8 @@ public sealed class GifEncoder : IDisposable
         _height = height;
         _timestampTicksPerSecond = timestampTicksPerSecond;
         _options = options;
-
-        int canvasPixels = width * height;
-        _lastPaintedPixelsBgra = new byte[canvasPixels * 4];
-        _indexScratch = new byte[canvasPixels];
-        _boxIndexScratch = new byte[canvasPixels];
-        _paintedPixelScratch = new byte[canvasPixels * 4];
-        _paletteBgr = new byte[options.MaxPaletteColors * 3];
-        if (options.StablePalette)
-        {
-            _seeder = new GifPaletteSeeder();
-        }
-        if (options.UsesDiffusion)
-        {
-            _diffusion = new GifDiffusionBuffers(width);
-        }
+        _lastPaintedPixelsBgra = new byte[width * height * 4];
+        _pipeline = new GifFramePipeline(stream, width, height, options);
     }
 
     /// <summary>Opens <paramref name="tempFilePath"/> and writes everything that comes before the
@@ -200,47 +176,67 @@ public sealed class GifEncoder : IDisposable
     {
         ValidateSize(frame);
 
-        if (!_hasFirstFrame)
+        bool isKeyframe = !_hasFirstFrame || (timestampTicks - _lastKeyframeTimestampTicks)
+            >= (long)(_options.EffectiveKeyframeInterval.TotalSeconds * _timestampTicksPerSecond);
+        var job = _pipeline.Rent();
+        if (!Diff(frame, job, isKeyframe))
         {
-            var fullCanvas = RectPhysical.FromSize(0, 0, _width, _height);
-            EmitTimestamped(frame, fullCanvas, allowTransparency: false, forceRebuild: true);
-            _hasFirstFrame = true;
-            _lastEmitTimestampTicks = timestampTicks;
-            _lastKeyframeTimestampTicks = timestampTicks;
-            return true;
-        }
-
-        bool changed;
-        RectPhysical box;
-        if (GifEncoderStageTimings.Enabled)
-        {
-            long t0 = Stopwatch.GetTimestamp();
-            changed = TryGetChangedBounds(_lastPaintedPixelsBgra, frame.Pixels, _width, _height, out box, _options.ChannelTolerance);
-            GifEncoderStageTimings.BboxScanTicks += Stopwatch.GetTimestamp() - t0;
-        }
-        else
-        {
-            changed = TryGetChangedBounds(_lastPaintedPixelsBgra, frame.Pixels, _width, _height, out box, _options.ChannelTolerance);
-        }
-        if (!changed)
-        {
+            _pipeline.GiveBack(job);
             return false; // nothing changed beyond tolerance - the previous frame just keeps displaying
         }
-
-        bool isKeyframe = (timestampTicks - _lastKeyframeTimestampTicks) >= (long)(_options.EffectiveKeyframeInterval.TotalSeconds * _timestampTicksPerSecond);
-
-        PatchLastDelay(timestampTicks);
-        if (isKeyframe)
-        {
-            var fullCanvas = RectPhysical.FromSize(0, 0, _width, _height);
-            EmitTimestamped(frame, fullCanvas, allowTransparency: false, forceRebuild: true);
-            _lastKeyframeTimestampTicks = timestampTicks;
-        }
-        else
-        {
-            EmitTimestamped(frame, box, allowTransparency: true, forceRebuild: false);
-        }
+        if (_hasFirstFrame) SetLastDelay(timestampTicks);
+        if (isKeyframe) _lastKeyframeTimestampTicks = timestampTicks;
+        _hasFirstFrame = true;
         _lastEmitTimestampTicks = timestampTicks;
+        _pipeline.Submit(job, forceRebuild: isKeyframe);
+        _lastJob = job;
+        return true;
+    }
+
+    /// <summary>Compares the frame with what the viewer sees, marks what it paints into the job and
+    /// advances the baseline. A keyframe paints the whole canvas, but only if anything changed.</summary>
+    private bool Diff(SdrImage frame, GifFramePipeline.Job job, bool isKeyframe)
+    {
+        long t0 = GifEncoderStageTimings.Enabled ? Stopwatch.GetTimestamp() : 0;
+        byte[] pixels = frame.Pixels;
+        if (isKeyframe && _hasFirstFrame
+            && !TryGetChangedBounds(_lastPaintedPixelsBgra, pixels, _width, _height, out _, _options.ChannelTolerance))
+        {
+            return false;
+        }
+        int bands = GifEncoderStageTimings.Enabled ? 1 : Math.Clamp(_width * _height / 200_000, 1, 8);
+        int left = int.MaxValue, right = -1, top = int.MaxValue, bottom = -1;
+        object gate = new();
+        void Band(int band)
+        {
+            int l = int.MaxValue, r = -1, t = int.MaxValue, b = -1;
+            for (int y = _height * band / bands, end = _height * (band + 1) / bands; y < end; y++)
+            {
+                if (!GifDelta.DiffRow(pixels, _lastPaintedPixelsBgra, job.Index, _width, y, 0, _width,
+                    isKeyframe, _options.ChannelTolerance, out int first, out int last))
+                {
+                    continue;
+                }
+                Buffer.BlockCopy(pixels, y * _width * 4, job.Pixels, y * _width * 4, _width * 4);
+                l = Math.Min(l, first);
+                r = Math.Max(r, last);
+                if (t == int.MaxValue) t = y;
+                b = y;
+            }
+            lock (gate)
+            {
+                left = Math.Min(left, l);
+                right = Math.Max(right, r);
+                top = Math.Min(top, t);
+                bottom = Math.Max(bottom, b);
+            }
+        }
+        if (bands == 1) Band(0);
+        else System.Threading.Tasks.Parallel.For(0, bands, Band);
+        if (GifEncoderStageTimings.Enabled) GifEncoderStageTimings.BboxScanTicks += Stopwatch.GetTimestamp() - t0;
+        if (right < 0) return false;
+        job.Box = RectPhysical.FromSize(left, top, right - left + 1, bottom - top + 1);
+        job.Opaque = isKeyframe;
         return true;
     }
 
@@ -251,8 +247,11 @@ public sealed class GifEncoder : IDisposable
     public void AddFrame(SdrImage frame, ushort delayCentiseconds)
     {
         ValidateSize(frame);
-        var fullCanvas = RectPhysical.FromSize(0, 0, frame.Width, frame.Height);
-        WriteFrame(frame, fullCanvas, allowTransparency: false, forceRebuild: false, delayCentiseconds);
+        var job = _pipeline.Rent();
+        _hasFirstFrame = false; // paints everything, changed or not
+        Diff(frame, job, isKeyframe: true);
+        job.SetDelay(delayCentiseconds);
+        _pipeline.Submit(job, forceRebuild: false);
     }
 
     private void ValidateSize(SdrImage frame)
@@ -263,248 +262,20 @@ public sealed class GifEncoder : IDisposable
         }
     }
 
-    /// <summary>Writes the frame with the provisional delay and remembers where that delay lives in
-    /// the file so <see cref="PatchLastDelay"/> can rewrite it once the real duration is known.</summary>
-    private void EmitTimestamped(SdrImage frame, RectPhysical box, bool allowTransparency, bool forceRebuild)
+    /// <summary>Gives the previous frame its actual display duration, in whole centiseconds with the
+    /// sub-centisecond remainder carried forward (so long runs never drift), floored at
+    /// <see cref="MinDelayCs"/>. Only then can it be written.</summary>
+    private void SetLastDelay(long nowTicks)
     {
-        _lastGceDelayOffset = WriteFrame(frame, box, allowTransparency, forceRebuild, ProvisionalDelayCs);
-    }
-
-    /// <summary>Rewrites the previous frame's GCE delay to its actual display duration, in whole
-    /// centiseconds with the sub-centisecond remainder carried forward (so long runs never drift),
-    /// floored at <see cref="MinDelayCs"/>.</summary>
-    private void PatchLastDelay(long nowTicks)
-    {
-        if (_lastGceDelayOffset < 0)
+        if (_lastJob is null)
         {
             return;
         }
         double exactCs = Math.Max(0, nowTicks - _lastEmitTimestampTicks) * 100.0 / _timestampTicksPerSecond + _delayCarryCs;
         int delay = (int)Math.Clamp(Math.Round(exactCs), MinDelayCs, ushort.MaxValue);
         _delayCarryCs = Math.Clamp(exactCs - delay, -10.0, 10.0);
-
-        long end = _stream.Position;
-        _stream.Seek(_lastGceDelayOffset, SeekOrigin.Begin);
-        _stream.WriteByte((byte)(delay & 0xFF));
-        _stream.WriteByte((byte)(delay >> 8));
-        _stream.Seek(end, SeekOrigin.Begin);
-    }
-
-    /// <summary>The one place that turns a frame + box into on-disk bytes: gathers the pixels this
-    /// frame actually paints (the whole box when <paramref name="allowTransparency"/> is false - the
-    /// keyframe/first-frame/raw-primitive shape, where box is always the full canvas - or a
-    /// tolerance-filtered subset of it otherwise), resolves the palette (reuse-first fast path unless
-    /// <paramref name="forceRebuild"/>), runs <see cref="GifDelta.ClassifyAndPaint"/> to both classify
-    /// and index every pixel in the box in one pass, packs the box's indices out of the canvas-strided
-    /// scratch buffer, and writes GCE + Image Descriptor + Local Color Table + LZW data straight to
-    /// <see cref="_stream"/>. Returns the file offset of the GCE's delay field, so timestamped callers
-    /// can patch it later.</summary>
-    private long WriteFrame(SdrImage frame, RectPhysical box, bool allowTransparency, bool forceRebuild, ushort delayCs)
-    {
-        if (box.Left < 0 || box.Top < 0 || box.Right > _width || box.Bottom > _height)
-        {
-            throw new ArgumentOutOfRangeException(nameof(box), $"Frame rect {box} exceeds the {_width}x{_height} canvas.");
-        }
-
-        ReadOnlySpan<byte> currentPixels = frame.Pixels;
-        ReadOnlySpan<byte> paintedPixels;
-        int paintedCount;
-        if (!allowTransparency)
-        {
-            // Keyframe/first-frame/raw-primitive shape: box is always the full canvas, so the whole
-            // pixel array is already the dense "newly painted" set with no extraction pass needed.
-            paintedPixels = currentPixels;
-            paintedCount = _width * _height;
-        }
-        else if (GifEncoderStageTimings.Enabled)
-        {
-            long t0 = Stopwatch.GetTimestamp();
-            paintedCount = CollectPaintedPixels(currentPixels, box);
-            GifEncoderStageTimings.CollectPaintedTicks += Stopwatch.GetTimestamp() - t0;
-            paintedPixels = _paintedPixelScratch.AsSpan(0, paintedCount * 4);
-        }
-        else
-        {
-            paintedCount = CollectPaintedPixels(currentPixels, box);
-            paintedPixels = _paintedPixelScratch.AsSpan(0, paintedCount * 4);
-        }
-
-        long paletteT0 = GifEncoderStageTimings.Enabled ? Stopwatch.GetTimestamp() : 0;
-        bool paletteReused = false;
-        if (!forceRebuild && paintedCount > 0 && _paletteColorCount > 0)
-        {
-            int worst = GifOctreeQuantizer.MaxErrorAgainst(paintedPixels, _paletteBgr, _paletteColorCount, _options.PaletteReuseErrorThreshold + 1);
-            paletteReused = worst <= _options.PaletteReuseErrorThreshold;
-        }
-        if (!paletteReused)
-        {
-            int seeded = -1;
-            if (_seeder != null && paintedCount > 0 && _paletteColorCount > 1)
-            {
-                // Stable palette: carry the previous entries over (see GifPaletteSeeder). Tolerance
-                // floor of 6 because bucket means are never exact, so 0 could never be "covered".
-                seeded = _seeder.Seed(paintedPixels, _paletteBgr, _paletteColorCount, _options.MaxPaletteColors,
-                    Math.Max((int)_options.PaletteReuseErrorThreshold, 6));
-            }
-            _paletteColorCount = seeded > 0
-                ? seeded
-                : paintedCount > 0
-                    ? _quantizer.BuildPalette(paintedPixels, _options.MaxPaletteColors, _paletteBgr)
-                    : 1;
-            _lut.Rebuild(_paletteBgr, _paletteColorCount);
-        }
-        if (GifEncoderStageTimings.Enabled)
-        {
-            GifEncoderStageTimings.PaletteTicks += Stopwatch.GetTimestamp() - paletteT0;
-        }
-
-        int transparentIndex = _paletteColorCount;
-        int entries = _paletteColorCount + 1; // + the reserved transparent slot, always present
-        int physicalLctSize = NextPowerOfTwoAtLeastTwo(entries);
-        int sizeBits = Log2(physicalLctSize) - 1;
-        int minCodeSize = Math.Max(2, Log2(physicalLctSize));
-
-        long classifyT0 = GifEncoderStageTimings.Enabled ? Stopwatch.GetTimestamp() : 0;
-        GifDelta.ClassifyAndPaint(
-            currentPixels, _lastPaintedPixelsBgra, _indexScratch, _width, box,
-            _lut, _paletteBgr, transparentIndex, allowTransparency, _options.ChannelTolerance, _options.DitherErrorFloor,
-            _options.LossyRunThresholdSq, _options.DitherMode, _options.DitherStrength, _diffusion);
-        if (GifEncoderStageTimings.Enabled)
-        {
-            GifEncoderStageTimings.ClassifyAndPaintTicks += Stopwatch.GetTimestamp() - classifyT0;
-        }
-
-        long packT0 = GifEncoderStageTimings.Enabled ? Stopwatch.GetTimestamp() : 0;
-        int boxWidth = box.Width, boxHeight = box.Height;
-        for (int y = 0; y < boxHeight; y++)
-        {
-            int srcRow = (box.Top + y) * _width + box.Left;
-            Array.Copy(_indexScratch, srcRow, _boxIndexScratch, y * boxWidth, boxWidth);
-        }
-
-        // ---- Graphic Control Extension ----
-        long gceStart = _stream.Position;
-        byte gcePacked = (byte)(DisposalDoNotDispose | (allowTransparency ? 0x01 : 0x00));
-        _stream.WriteByte(0x21);
-        _stream.WriteByte(0xF9);
-        _stream.WriteByte(0x04);
-        _stream.WriteByte(gcePacked);
-        long delayOffset = _stream.Position;
-        _stream.WriteByte((byte)(delayCs & 0xFF));
-        _stream.WriteByte((byte)(delayCs >> 8));
-        _stream.WriteByte((byte)transparentIndex);
-        _stream.WriteByte(0x00); // block terminator
-        _ = gceStart;
-
-        // ---- Image Descriptor ----
-        _stream.WriteByte(0x2C);
-        WriteUInt16LE(box.Left);
-        WriteUInt16LE(box.Top);
-        WriteUInt16LE(boxWidth);
-        WriteUInt16LE(boxHeight);
-        _stream.WriteByte((byte)(0x80 | sizeBits)); // LCT present, not interlaced/sorted
-
-        // ---- Local Color Table: real colors, then the reserved (arbitrary) transparent slot, then
-        // zero padding up to the physical power-of-two size the descriptor's size bits declare.
-        // GIF89a mandates each entry as Red, Green, Blue in that order - but every internal palette
-        // buffer (_paletteBgr, the quantizer, the nearest-color LUT) deliberately stores B,G,R to
-        // match the app's own BGRA pixel convention throughout, so the swap happens right here, at
-        // the one place bytes actually leave the process. Writing _paletteBgr's B,G,R bytes straight
-        // through (as this used to) is spec-invalid: every real decoder renders such a file with red
-        // and blue swapped - confirmed against WPF's GifBitmapDecoder, whose composited pixel output
-        // came back with R/B exchanged for a known, asymmetric source color. ----
-        for (int i = 0; i < _paletteColorCount; i++)
-        {
-            int po = i * 3;
-            _stream.WriteByte(_paletteBgr[po + 2]); // R
-            _stream.WriteByte(_paletteBgr[po + 1]); // G
-            _stream.WriteByte(_paletteBgr[po + 0]); // B
-        }
-        int paddingEntries = physicalLctSize - _paletteColorCount;
-        for (int i = 0; i < paddingEntries; i++)
-        {
-            _stream.WriteByte(0);
-            _stream.WriteByte(0);
-            _stream.WriteByte(0);
-        }
-        if (GifEncoderStageTimings.Enabled)
-        {
-            GifEncoderStageTimings.PackAndHeaderTicks += Stopwatch.GetTimestamp() - packT0;
-        }
-
-        // ---- LZW data ----
-        long lzwT0 = GifEncoderStageTimings.Enabled ? Stopwatch.GetTimestamp() : 0;
-        _lzw.Encode(_stream, _boxIndexScratch.AsSpan(0, boxWidth * boxHeight), minCodeSize);
-        if (GifEncoderStageTimings.Enabled)
-        {
-            GifEncoderStageTimings.LzwTicks += Stopwatch.GetTimestamp() - lzwT0;
-        }
-
-        return delayOffset;
-    }
-
-    /// <summary>Preliminary tolerance-only scan over <paramref name="box"/> that gathers the dense
-    /// BGRA quads of pixels NOT within <see cref="GifEncoderOptions.ChannelTolerance"/> of the
-    /// baseline, into <see cref="_paintedPixelScratch"/> - exactly the "newly-painted pixels" set the
-    /// octree quantizer is built from. Kept separate from <see cref="GifDelta.ClassifyAndPaint"/>
-    /// (which does the same tolerance test) because the palette must exist BEFORE that method can map
-    /// any pixel through the nearest-color LUT - this pass runs first and only re-does the cheap
-    /// tolerance compare, never the LUT lookup.</summary>
-    private int CollectPaintedPixels(ReadOnlySpan<byte> currentPixels, RectPhysical box)
-    {
-        byte tolerance = _options.ChannelTolerance;
-        int count = 0;
-        for (int y = box.Top; y < box.Bottom; y++)
-        {
-            int rowOffset = y * _width * 4;
-            for (int x = box.Left; x < box.Right; x++)
-            {
-                int po = rowOffset + x * 4;
-                byte b = currentPixels[po], g = currentPixels[po + 1], r = currentPixels[po + 2];
-                byte lb = _lastPaintedPixelsBgra[po], lg = _lastPaintedPixelsBgra[po + 1], lr = _lastPaintedPixelsBgra[po + 2];
-                if (Math.Abs(b - lb) <= tolerance && Math.Abs(g - lg) <= tolerance && Math.Abs(r - lr) <= tolerance)
-                {
-                    continue;
-                }
-                int o = count * 4;
-                _paintedPixelScratch[o] = b;
-                _paintedPixelScratch[o + 1] = g;
-                _paintedPixelScratch[o + 2] = r;
-                _paintedPixelScratch[o + 3] = 255;
-                count++;
-            }
-        }
-        return count;
-    }
-
-    private void WriteUInt16LE(int value)
-    {
-        _stream.WriteByte((byte)(value & 0xFF));
-        _stream.WriteByte((byte)(value >> 8));
-    }
-
-    /// <summary>Smallest power of two, at least 2, that is &gt;= <paramref name="n"/> - the GIF color
-    /// table's physical size is always a power of two from 2 to 256.</summary>
-    private static int NextPowerOfTwoAtLeastTwo(int n)
-    {
-        int p = 2;
-        while (p < n)
-        {
-            p <<= 1;
-        }
-        return p;
-    }
-
-    /// <summary>Base-2 log of a value already known to be a power of two (2..256), used both for the
-    /// LZW minimum code size and the Image Descriptor's color-table size bits.</summary>
-    private static int Log2(int powerOfTwo)
-    {
-        int n = 0;
-        while ((1 << n) < powerOfTwo)
-        {
-            n++;
-        }
-        return n;
+        _lastJob.SetDelay((ushort)delay);
+        _lastJob = null;
     }
 
     /// <summary>Finds the tight bounding box of pixels that differ between two same-sized BGRA8
@@ -643,7 +414,7 @@ public sealed class GifEncoder : IDisposable
     {
         if (!_closed)
         {
-            PatchLastDelay(endTimestampTicks);
+            SetLastDelay(endTimestampTicks);
         }
         FinalizeAndClose();
     }
@@ -657,10 +428,19 @@ public sealed class GifEncoder : IDisposable
         {
             return;
         }
-        _stream.WriteByte(0x3B);
-        _stream.Flush();
-        _stream.Dispose();
         _closed = true;
+        try
+        {
+            _lastJob?.SetDelay(ProvisionalDelayCs);
+            _pipeline.Drain();
+            _stream.WriteByte(0x3B);
+            _stream.Flush();
+        }
+        finally
+        {
+            _pipeline.Dispose();
+            _stream.Dispose();
+        }
     }
 
     /// <summary>UI thread, after the encoder thread has joined. Idempotent and safe to call after
@@ -672,7 +452,8 @@ public sealed class GifEncoder : IDisposable
         {
             return;
         }
-        _stream.Dispose();
         _closed = true;
+        _pipeline.Dispose();
+        _stream.Dispose();
     }
 }

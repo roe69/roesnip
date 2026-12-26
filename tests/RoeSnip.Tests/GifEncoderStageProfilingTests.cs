@@ -120,14 +120,12 @@ public class GifEncoderStageProfilingTests
             $"packAndHeader={breakdown.PackAndHeaderPct:F1}% lzw={breakdown.LzwPct:F1}%");
 
         // Drill-down INSIDE classifyAndPaint: how much of ITS time is GifNearestColorLut's
-        // cache-miss bucket fill (a brute-force scan over the palette), and what fraction of all
-        // lut.Lookup calls actually missed the cache this run.
+        // cache-miss bucket fill (a brute-force scan over the palette).
         double lutFillMs = GifEncoderStageTimings.LutFillTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
         double lutFillPctOfClassify = GifEncoderStageTimings.ClassifyAndPaintTicks <= 0 ? 0 : GifEncoderStageTimings.LutFillTicks * 100.0 / GifEncoderStageTimings.ClassifyAndPaintTicks;
-        double missRate = GifEncoderStageTimings.LutLookupCount == 0 ? 0 : GifEncoderStageTimings.LutFillCount * 100.0 / GifEncoderStageTimings.LutLookupCount;
         _output.WriteLine(
             $"[{label}] LUT drill-down: fillTime={lutFillMs:F1}ms ({lutFillPctOfClassify:F1}% of classifyAndPaint's own time), " +
-            $"lookups={GifEncoderStageTimings.LutLookupCount}, fills={GifEncoderStageTimings.LutFillCount} (miss rate {missRate:F1}%)");
+            $"fills={GifEncoderStageTimings.LutFillCount}");
 
         return breakdown;
     }

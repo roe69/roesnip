@@ -57,18 +57,31 @@ public sealed class GifPaletteSeeder
     /// <paramref name="tolerance"/> is the per-channel error under which a colour counts as covered.</summary>
     public int Seed(ReadOnlySpan<byte> paintedPixelsBgra, byte[] paletteBgr, int colorCount, int maxColors, int tolerance)
     {
-        if (colorCount <= 0 || colorCount > maxColors || maxColors > MaxEntries || paintedPixelsBgra.Length < 4)
+        Prepare(paintedPixelsBgra, maxColors);
+        return Seed(paletteBgr, colorCount, maxColors, tolerance);
+    }
+
+    /// <summary>The half that does not need the previous palette: the histogram. False = seeding will not
+    /// apply to this frame whatever that palette is, the caller needs a fresh one.</summary>
+    public bool Prepare(ReadOnlySpan<byte> paintedPixelsBgra, int maxColors)
+    {
+        ClearHistogram();
+        if (maxColors > MaxEntries || paintedPixelsBgra.Length < 4) return false;
+        _prepared = BuildHistogram(paintedPixelsBgra);
+        return (long)_prepared * maxColors <= MaxWork;
+    }
+
+    private int _prepared;
+
+    /// <summary><see cref="Seed(ReadOnlySpan{byte}, byte[], int, int, int)"/> on the prepared histogram.</summary>
+    public int Seed(byte[] paletteBgr, int colorCount, int maxColors, int tolerance)
+    {
+        int n = _prepared;
+        if (colorCount <= 0 || colorCount > maxColors || n == 0 || (long)n * maxColors > MaxWork)
         {
             return -1;
         }
-
-        int n = BuildHistogram(paintedPixelsBgra);
-        try
         {
-            if ((long)n * Math.Max(colorCount, maxColors) > MaxWork)
-            {
-                return -1;
-            }
 
             for (int i = 0; i < n; i++)
             {
@@ -190,17 +203,19 @@ public sealed class GifPaletteSeeder
 
             return colorCount;
         }
-        finally
+    }
+
+    private void ClearHistogram()
+    {
+        for (int i = 0; i < _prepared; i++)
         {
-            for (int i = 0; i < n; i++)
-            {
-                int bucket = _occupied[i];
-                _bucketCount[bucket] = 0;
-                _bucketSumB[bucket] = 0;
-                _bucketSumG[bucket] = 0;
-                _bucketSumR[bucket] = 0;
-            }
+            int bucket = _occupied[i];
+            _bucketCount[bucket] = 0;
+            _bucketSumB[bucket] = 0;
+            _bucketSumG[bucket] = 0;
+            _bucketSumR[bucket] = 0;
         }
+        _prepared = 0;
     }
 
     /// <summary>Fills the histogram and the occupied-bucket arrays (bucket mean colour + weight);
