@@ -30,6 +30,9 @@ public sealed record RecordingOptions
     public int ScalePercent { get; init; } = 100;
     /// <summary>Draw the mouse pointer into the recording.</summary>
     public bool ShowCursor { get; init; } = true;
+    /// <summary>Blend the frames of a source faster than the recording (<see cref="MotionBlendClock"/>)
+    /// instead of dropping them.</summary>
+    public bool SmoothMotion { get; init; } = true;
     /// <summary>Seconds of countdown after Record before the take starts, 0 = none.</summary>
     public int CountdownSeconds { get; init; } = 0;
     /// <summary>Stop the take automatically after this many seconds, 0 = no limit.</summary>
@@ -57,6 +60,7 @@ public sealed record RecordingOptions
         AudioBitrateKbps = s.RecAudioBitrateKbps,
         ScalePercent = s.RecScalePercent,
         ShowCursor = s.RecShowCursor,
+        SmoothMotion = s.RecSmoothMotion,
         CountdownSeconds = s.RecCountdownSeconds,
         MaxDurationSeconds = s.RecMaxDurationSeconds,
         GifColors = s.RecGifColors,
@@ -101,7 +105,7 @@ public sealed record RecordingOptions
     public RecordingOptions Clamped() => this with
     {
         Quality = Math.Clamp(Quality, 1, 51),
-        BitrateKbps = Math.Clamp(BitrateKbps, 250, 200_000),
+        BitrateKbps = Math.Clamp(BitrateKbps, 250, 800_000),
         KeyframeSeconds = double.IsFinite(KeyframeSeconds) ? Math.Clamp(KeyframeSeconds, 0.1, 30) : 2.0,
         AudioBitrateKbps = Math.Clamp(AudioBitrateKbps, 64, 320),
         ScalePercent = Math.Clamp(ScalePercent, 10, 100),
@@ -125,6 +129,7 @@ public interface IRecordingOptionSettings
     int RecAudioBitrateKbps { get; }
     int RecScalePercent { get; }
     bool RecShowCursor { get; }
+    bool RecSmoothMotion { get; }
     int RecCountdownSeconds { get; }
     int RecMaxDurationSeconds { get; }
     int RecGifColors { get; }

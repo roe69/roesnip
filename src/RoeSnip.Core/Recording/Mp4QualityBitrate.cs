@@ -5,7 +5,7 @@ namespace RoeSnip.Core.Recording;
 public static class Mp4QualityBitrate
 {
     /// <summary>The take's size-tier bitrate scaled by the QP rule of thumb (+6 QP halves the
-    /// bits). Quality 20 returns the tier bitrate itself. Clamped to [500 kbps, 200 Mbps].</summary>
+    /// bits). Quality 20 returns the tier bitrate itself. Clamped to [500 kbps, 800 Mbps].</summary>
     public static long Estimate(RecordingOptions options, long tierBitrateBps)
         => Estimate(options.Quality, tierBitrateBps);
 
@@ -13,7 +13,7 @@ public static class Mp4QualityBitrate
     {
         int q = Math.Clamp(quality, 1, 51);
         double scaled = tierBitrateBps * Math.Pow(2.0, (20 - q) / 6.0);
-        return Math.Clamp((long)scaled, 500_000L, 200_000_000L);
+        return Math.Clamp((long)scaled, 500_000L, 800_000_000L);
     }
 
     /// <summary>The bitrate an encoder without a quality mode should aim for: the explicit rate in

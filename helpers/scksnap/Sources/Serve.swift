@@ -331,7 +331,8 @@ final class Server {
             cursor: flags & 1 != 0, microphone: flags & 2 != 0, systemAudio: flags & 4 != 0,
             videoBitrate: videoBps, audioBitrate: audioBps, path: path,
             keyframeFrames: keyframeFrames > 0 ? keyframeFrames : fps * 2,
-            outWidth: outW > 0 ? outW : w, outHeight: outH > 0 ? outH : h)
+            outWidth: outW > 0 ? outW : w, outHeight: outH > 0 ? outH : h,
+            smoothMotion: flags & 8 != 0)
         let rec = try Recorder(request: request, info: info)
         rec.onFailure = { [weak self] message in self?.sendEvent(EVENT_RECORDING_FAILED, message) }
         do {

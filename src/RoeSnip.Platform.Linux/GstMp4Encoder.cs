@@ -70,7 +70,7 @@ public sealed unsafe class GstMp4Encoder : IVideoEncoder
     {
         if (!Gst.Available) throw new PlatformNotSupportedException("GStreamer unavailable: " + Gst.UnavailableReason);
         options = (options ?? RecordingOptions.Default).Clamped();
-        var video = ProbeVideo(options.Encoder) ?? throw new PlatformNotSupportedException("no working H.264 encoder in GStreamer");
+        var video = ProbeVideo(options.Encoder, width & ~1, height & ~1) ?? throw new PlatformNotSupportedException($"no working video encoder for {width}x{height} in GStreamer");
         var audio = withAudio ? ProbeAudio() : null;
         if (withAudio && audio is null)
         {
@@ -94,10 +94,10 @@ public sealed unsafe class GstMp4Encoder : IVideoEncoder
                 $"appsrc name=vsrc format=time is-live=false block=true max-bytes={frameBytes * 3} " +
                 $"caps=\"video/x-raw,format=BGRA,width={w},height={h},framerate={fps}/1," +
                 $"colorimetry={GstEncoderCatalog.InputColorimetry}\" ! " +
-                $"videoconvert n-threads={ConvertThreads} ! {GstEncoderCatalog.OutputColorimetryCaps} ! " +
+                $"videoconvert n-threads={ConvertThreads} ! {video.InputCaps} ! " +
                 $"{(o is null ? video.Describe(bitrate) : video.Describe(o, bitrate, fps, info))} ! " +
                 (video.ProfileCaps.Length > 0 ? video.ProfileCaps + " ! " : "") +
-                "h264parse ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=0 ! mux. ";
+                $"{video.Parser} ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=0 ! mux. ";
             if (audio is not null)
             {
                 description +=
@@ -304,6 +304,34 @@ public sealed unsafe class GstMp4Encoder : IVideoEncoder
         return first;
     }
 
+    // Every encoder takes these sizes; NVENC's H.264 starts at 160x64 and ends at 4096.
+    private static bool IsUsualSize(int width, int height) => width is >= 160 and <= 4096 && height is >= 64 and <= 2304;
+
+    /// <summary>The encoder for a take of this size: the usual one, or for a very small or very large
+    /// region the first that proves it takes it (hardware H.264, hardware HEVC, software H.264).</summary>
+    private static GstEncoderCandidate? ProbeVideo(Mp4EncoderChoice choice, int width, int height)
+    {
+        var usual = ProbeVideo(choice);
+        if (IsUsualSize(width, height)) return usual;
+        var order = new List<GstEncoderCandidate>();
+        if (usual is not null) order.Add(usual);
+        if (choice != Mp4EncoderChoice.Software) order.AddRange(GstEncoderCatalog.Available(GstEncoderCatalog.Hevc, Gst.HasElement));
+        order.AddRange(GstEncoderCatalog.Available(GstEncoderCatalog.H264, Gst.HasElement).Where(c => c != usual));
+        foreach (var c in order)
+        {
+            string? why = RunProbe(ProbePipeline(c, width, height));
+            FileLog.Write($"RoeSnip: video encoder probe {c.Element} at {width}x{height}: {why ?? "ok"}");
+            if (why is null) return c;
+        }
+        return null;
+    }
+
+    // Same chain as a take: colorimetry caps and the High profile filter.
+    private static string ProbePipeline(GstEncoderCandidate c, int width, int height) =>
+        $"videotestsrc num-buffers=5 ! video/x-raw,width={width},height={height},framerate=30/1 ! videoconvert ! " +
+        $"{c.InputCaps} ! {c.Describe(1_000_000)} ! " +
+        (c.ProfileCaps.Length > 0 ? c.ProfileCaps + " ! " : "") + c.Parser + " ! fakesink";
+
     /// <summary>First candidate that actually encodes a few test frames; each element is probed
     /// once per process.</summary>
     private static GstEncoderCandidate? ProbeFirst(IReadOnlyList<GstEncoderCandidate> candidates)
@@ -314,11 +342,7 @@ public sealed unsafe class GstMp4Encoder : IVideoEncoder
             {
                 if (!s_videoWorks.TryGetValue(c.Element, out bool works))
                 {
-                    // Same chain as a take: colorimetry caps and the High profile filter.
-                    string? why = RunProbe(
-                        "videotestsrc num-buffers=5 ! video/x-raw,width=320,height=240,framerate=30/1 ! videoconvert ! " +
-                        $"{GstEncoderCatalog.OutputColorimetryCaps} ! {c.Describe(1_000_000)} ! " +
-                        (c.ProfileCaps.Length > 0 ? c.ProfileCaps + " ! " : "") + "h264parse ! fakesink");
+                    string? why = RunProbe(ProbePipeline(c, 320, 240));
                     FileLog.Write($"RoeSnip: H.264 encoder probe {c.Element}: {why ?? "ok"}");
                     s_videoWorks[c.Element] = works = why is null;
                 }

@@ -17,7 +17,7 @@ public class Mp4QualityBitrateTests
     public void Estimate_IsClamped()
     {
         Assert.Equal(500_000, Mp4QualityBitrate.Estimate(51, 1_000_000));
-        Assert.Equal(200_000_000, Mp4QualityBitrate.Estimate(1, 150_000_000));
+        Assert.Equal(800_000_000, Mp4QualityBitrate.Estimate(1, 150_000_000));
     }
 
     [Fact]

@@ -6,7 +6,7 @@
     <RootNamespace>RoeSnip</RootNamespace>
     <AssemblyName>RoeSnip</AssemblyName>
     <!-- Compared against the GitHub Releases tag_name by App/UpdateManager.cs - bump on every release. -->
-    <Version>2.7.19</Version>
+    <Version>2.8.0</Version>
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
@@ -70,6 +70,11 @@
          MultiMonitorRecording copy (its MonitorInfo carries a live HMONITOR the portable one has no
          equivalent for - see that file's own doc comment) but retargets everything else onto Core. -->
     <ProjectReference Include="..\RoeSnip.Core\RoeSnip.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The recording motion blend (Direct3D) is one file shared with the Avalonia app's Windows backend. -->
+    <Compile Include="..\RoeSnip.Platform.Windows\RegionMotionBlend.cs" Link="Recording\RegionMotionBlend.cs" />
   </ItemGroup>
 
 </Project>

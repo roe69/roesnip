@@ -95,26 +95,24 @@ public sealed class GifNearestColorLut
     /// <paramref name="r"/> under redmean distance. Must not be called before the first
     /// <see cref="Rebuild"/>, and the palette passed to that <see cref="Rebuild"/> must contain at
     /// least one color.</summary>
-    public int Lookup(byte b, byte g, byte r)
+    public int Lookup(byte b, byte g, byte r) => Lookup((uint)(b | (g << 8) | (r << 16)));
+
+    /// <summary>The same for a B,G,R,x pixel as it sits in memory.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public int Lookup(uint bgr)
     {
-        int bucket = ((b >> 3) << 10) | ((g >> 3) << 5) | (r >> 3);
-        if (_version[bucket] != _currentVersion)
-        {
-            if (GifEncoderStageTimings.Enabled)
-            {
-                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                FillBucket(bucket);
-                GifEncoderStageTimings.LutFillTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
-                GifEncoderStageTimings.LutFillCount++;
-            }
-            else
-            {
-                FillBucket(bucket);
-            }
-        }
+        int bucket = (int)(((bgr & 0xF8) << 7) | ((bgr >> 6) & 0x3E0) | ((bgr >> 19) & 0x1F));
+        return _version[bucket] == _currentVersion ? _nearest[bucket] : Miss(bucket);
+    }
+
+    private int Miss(int bucket)
+    {
+        long t0 = GifEncoderStageTimings.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+        FillBucket(bucket);
         if (GifEncoderStageTimings.Enabled)
         {
-            GifEncoderStageTimings.LutLookupCount++;
+            GifEncoderStageTimings.LutFillTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+            GifEncoderStageTimings.LutFillCount++;
         }
         return _nearest[bucket];
     }

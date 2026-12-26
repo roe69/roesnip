@@ -73,6 +73,11 @@ public interface IRegionCaptureSource : IDisposable
     /// <summary>Whether the take shows the mouse pointer (RecordingOptions.ShowCursor); called before
     /// <see cref="Start"/>. Default true; a source that cannot hide it ignores the call.</summary>
     void SetShowCursor(bool show) { }
+
+    /// <summary>Whether frames of a source faster than the take are blended instead of dropped
+    /// (RecordingOptions.SmoothMotion), and whether the file is a GIF (whole-centisecond frame times);
+    /// called before <see cref="Start"/>. A source that cannot blend ignores the call.</summary>
+    void SetSmoothMotion(bool smooth, bool gif) { }
 }
 
 /// <summary>Where the pointer is (hotspot, virtual-desktop physical px) and what it looks like, for

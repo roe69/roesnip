@@ -12,18 +12,18 @@ namespace RoeSnip.Core.Recording;
 public static class Mp4BitrateEstimator
 {
     /// <summary>Bitrate heuristic: 0.1 bits/pixel/frame (a standard "medium quality" H.264 rule of
-    /// thumb), clamped to a sane [2, 16] Mbps band so a tiny selection doesn't starve the encoder
-    /// and a huge one doesn't produce an unreasonably large file. This is the parameterless-preset
+    /// thumb), with a 4 Mbps floor (a small region of a fast game starved at 2) and a ceiling only the
+    /// largest regions at the highest rates reach. This is the parameterless-preset
     /// overload: its behavior is pinned forever by <see cref="ComputeBitrate(int,int,int,GifSizePreset)"/>'s
     /// Quality case, which must return exactly this value - see that overload's own doc comment.</summary>
     public static long ComputeBitrate(int width, int height, int fps) =>
-        Math.Clamp((long)(0.1 * width * height * fps), 2_000_000, 16_000_000);
+        Math.Clamp((long)(0.1 * width * height * fps), 4_000_000, 160_000_000);
 
     /// <summary>Recording-size-tiers overload: applies a per-tier multiplier to the same 0.1bpp
     /// heuristic <see cref="ComputeBitrate(int,int,int)"/> uses, each with its own clamp band so a
     /// tiny selection at any tier still gets a usable minimum bitrate and a huge one at any tier
     /// still has a ceiling. <see cref="GifSizePreset.Quality"/> is handled by delegating straight
-    /// to the three-argument overload rather than recomputing "1.0x [2M,16M]" here a second time -
+    /// to the three-argument overload rather than recomputing "1.0x [4M,160M]" here a second time -
     /// that overload's existing tests (and every existing MP4 call site that doesn't pass a preset)
     /// must see byte-identical output to before this tiers workstream existed. The other tiers'
     /// factors/clamps (see the switch below) were chosen to bracket Quality symmetrically: Max
@@ -43,10 +43,10 @@ public static class Mp4BitrateEstimator
 
         (double factor, long min, long max) = preset switch
         {
-            GifSizePreset.Max => (4.0, 8_000_000L, 64_000_000L),
-            GifSizePreset.Balanced => (0.6, 1_500_000L, 10_000_000L),
-            GifSizePreset.Compact => (0.35, 1_000_000L, 6_000_000L),
-            GifSizePreset.Minimal => (0.15, 500_000L, 3_000_000L),
+            GifSizePreset.Max => (4.0, 12_000_000L, 400_000_000L),
+            GifSizePreset.Balanced => (0.6, 1_500_000L, 100_000_000L),
+            GifSizePreset.Compact => (0.35, 1_000_000L, 60_000_000L),
+            GifSizePreset.Minimal => (0.15, 500_000L, 30_000_000L),
             _ => throw new ArgumentOutOfRangeException(nameof(preset), preset, "Unknown GifSizePreset."),
         };
         return Math.Clamp((long)(factor * 0.1 * width * height * fps), min, max);

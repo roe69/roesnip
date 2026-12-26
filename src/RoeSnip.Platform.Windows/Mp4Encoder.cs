@@ -111,6 +111,8 @@ public sealed class Mp4Encoder : IVideoEncoder
         GifSizePreset preset, RecordingOptions options, bool advanced)
     {
         EnsureStarted();
+        // Only declared: every sample carries its own time. Encoders refuse rates above their level.
+        uint nominalFps = (uint)(advanced ? fps : Math.Min(fps, 60));
         long bitrate = ComputeBitrate(width, height, fps, preset);
         if (advanced) bitrate = Mp4QualityBitrate.Effective(options, bitrate);
 
@@ -125,7 +127,7 @@ public sealed class Mp4Encoder : IVideoEncoder
         }
         outputType.Set(MediaTypeAttributeKeys.InterlaceMode, (uint)VideoInterlaceMode.Progressive).CheckError();
         MediaFactory.MFSetAttributeSize(outputType, MediaTypeAttributeKeys.FrameSize, (uint)width, (uint)height).CheckError();
-        MediaFactory.MFSetAttributeRatio(outputType, MediaTypeAttributeKeys.FrameRate, (uint)fps, 1).CheckError();
+        MediaFactory.MFSetAttributeRatio(outputType, MediaTypeAttributeKeys.FrameRate, nominalFps, 1).CheckError();
 
         using var inputType = MediaFactory.MFCreateMediaType();
         inputType.Set(MediaTypeAttributeKeys.MajorType, MediaTypeGuids.Video).CheckError();
@@ -133,7 +135,7 @@ public sealed class Mp4Encoder : IVideoEncoder
         // (B,G,R,A/X), no channel-swap needed on write.
         inputType.Set(MediaTypeAttributeKeys.Subtype, VideoFormatGuids.Rgb32).CheckError();
         MediaFactory.MFSetAttributeSize(inputType, MediaTypeAttributeKeys.FrameSize, (uint)width, (uint)height).CheckError();
-        MediaFactory.MFSetAttributeRatio(inputType, MediaTypeAttributeKeys.FrameRate, (uint)fps, 1).CheckError();
+        MediaFactory.MFSetAttributeRatio(inputType, MediaTypeAttributeKeys.FrameRate, nominalFps, 1).CheckError();
         inputType.Set(MediaTypeAttributeKeys.InterlaceMode, (uint)VideoInterlaceMode.Progressive).CheckError();
         // CRITICAL, easy to get backwards: MF_MT_DEFAULT_STRIDE's SIGN encodes row order - POSITIVE
         // means top-down, NEGATIVE means bottom-up (the DIB-native default for RGB formats).

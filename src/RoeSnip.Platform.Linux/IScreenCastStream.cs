@@ -44,4 +44,22 @@ internal interface IScreenCastStream : IDisposable
         out long sequence, out long presentedNs, out string? sizeNote)
         => TryCopy(srcLeft, srcTop, outWidth, outHeight, monitorWidth, monitorHeight, dest,
             out sequence, out presentedNs, out sizeNote);
+
+    /// <summary>A GPU motion blend of a region of this stream, or null when it cannot (the frames are
+    /// not on the GPU, or the buffer is not the monitor's size): the recorder then picks whole frames.</summary>
+    IRegionBlend? CreateBlend(int width, int height, int monitorWidth, int monitorHeight,
+        RoeSnip.Core.Color.ToneMapOptions toneMap) => null;
+}
+
+/// <summary>The pixels of a recording motion blend; <see cref="RoeSnip.Core.Recording.MotionBlendClock"/>
+/// says when to call what. A false return means the GPU refused: stop blending for this take.</summary>
+internal interface IRegionBlend : IDisposable
+{
+    /// <summary>Takes the region of the newest frame as the arriving one.</summary>
+    bool Load(int left, int top, out long sequence, out long presentedNs);
+    void Add(float held, float next);
+    /// <summary>The arriving frame becomes the held one.</summary>
+    void Swap();
+    /// <summary>Closes the output frame into <paramref name="dest"/> as tight BGRA, or drops it (null).</summary>
+    bool Finish(byte[]? dest);
 }

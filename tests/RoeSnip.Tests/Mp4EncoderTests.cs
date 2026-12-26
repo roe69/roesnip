@@ -15,23 +15,23 @@ public class Mp4EncoderTests
     [Fact]
     public void ComputeBitrate_TypicalSelection_IsWithinTheClampedBand()
     {
-        long bitrate = Mp4Encoder.ComputeBitrate(1280, 720, 30);
-        // 0.1 * 1280 * 720 * 30 = 2,764,800 - inside [2e6, 16e6], not clamped.
-        Assert.Equal(2_764_800, bitrate);
+        long bitrate = Mp4Encoder.ComputeBitrate(1280, 720, 60);
+        // 0.1 * 1280 * 720 * 60 = 5,529,600 - inside the band, not clamped.
+        Assert.Equal(5_529_600, bitrate);
     }
 
     [Fact]
-    public void ComputeBitrate_TinySelection_ClampsToTheTwoMbpsFloor()
+    public void ComputeBitrate_TinySelection_ClampsToTheFourMbpsFloor()
     {
         long bitrate = Mp4Encoder.ComputeBitrate(64, 64, 12);
-        Assert.Equal(2_000_000, bitrate);
+        Assert.Equal(4_000_000, bitrate);
     }
 
     [Fact]
-    public void ComputeBitrate_HugeSelection_ClampsToTheSixteenMbpsCeiling()
+    public void ComputeBitrate_HugeSelection_ClampsToTheCeiling()
     {
-        long bitrate = Mp4Encoder.ComputeBitrate(3840, 2160, 60);
-        Assert.Equal(16_000_000, bitrate);
+        long bitrate = Mp4Encoder.ComputeBitrate(7680, 4320, 60);
+        Assert.Equal(160_000_000, bitrate);
     }
 
     [Theory]
@@ -40,7 +40,7 @@ public class Mp4EncoderTests
     public void ComputeBitrate_NeverEscapesTheClampedBand(int width, int height, int fps)
     {
         long bitrate = Mp4Encoder.ComputeBitrate(width, height, fps);
-        Assert.InRange(bitrate, 2_000_000, 16_000_000);
+        Assert.InRange(bitrate, 4_000_000, 160_000_000);
     }
 
     // ---------- Recording-size-tiers overload: ComputeBitrate(w, h, fps, GifSizePreset) ----------
@@ -60,23 +60,23 @@ public class Mp4EncoderTests
     [Fact]
     public void ComputeBitrate_Max_TypicalSelection_Is4xTheQualityFactor()
     {
-        long bitrate = Mp4Encoder.ComputeBitrate(1280, 720, 30, GifSizePreset.Max);
-        // 4.0 * 0.1 * 1280 * 720 * 30 = 11,059,200 - inside [8e6, 64e6], not clamped.
-        Assert.Equal(11_059_200, bitrate);
+        long bitrate = Mp4Encoder.ComputeBitrate(1280, 720, 60, GifSizePreset.Max);
+        // 4.0 * 0.1 * 1280 * 720 * 60 = 22,118,400 - inside the band, not clamped.
+        Assert.Equal(22_118_400, bitrate);
     }
 
     [Fact]
-    public void ComputeBitrate_Max_TinySelection_ClampsToTheEightMbpsFloor()
+    public void ComputeBitrate_Max_TinySelection_ClampsToTheTwelveMbpsFloor()
     {
         long bitrate = Mp4Encoder.ComputeBitrate(64, 64, 12, GifSizePreset.Max);
-        Assert.Equal(8_000_000, bitrate);
+        Assert.Equal(12_000_000, bitrate);
     }
 
     [Fact]
-    public void ComputeBitrate_Max_HugeSelection_ClampsToTheSixtyFourMbpsCeiling()
+    public void ComputeBitrate_Max_HugeSelection_ClampsToTheCeiling()
     {
-        long bitrate = Mp4Encoder.ComputeBitrate(3840, 2160, 60, GifSizePreset.Max);
-        Assert.Equal(64_000_000, bitrate);
+        long bitrate = Mp4Encoder.ComputeBitrate(7680, 4320, 60, GifSizePreset.Max);
+        Assert.Equal(400_000_000, bitrate);
     }
 
     [Fact]
@@ -95,10 +95,10 @@ public class Mp4EncoderTests
     }
 
     [Fact]
-    public void ComputeBitrate_Balanced_HugeSelection_ClampsToTheTenMbpsCeiling()
+    public void ComputeBitrate_Balanced_HugeSelection_ClampsToTheCeiling()
     {
-        long bitrate = Mp4Encoder.ComputeBitrate(3840, 2160, 60, GifSizePreset.Balanced);
-        Assert.Equal(10_000_000, bitrate);
+        long bitrate = Mp4Encoder.ComputeBitrate(7680, 4320, 60, GifSizePreset.Balanced);
+        Assert.Equal(100_000_000, bitrate);
     }
 
     [Fact]
@@ -123,18 +123,18 @@ public class Mp4EncoderTests
     }
 
     [Fact]
-    public void ComputeBitrate_Compact_HugeSelection_ClampsToTheSixMbpsCeiling()
+    public void ComputeBitrate_Compact_HugeSelection_ClampsToTheCeiling()
     {
-        long bitrate = Mp4Encoder.ComputeBitrate(3840, 2160, 60, GifSizePreset.Compact);
-        Assert.Equal(6_000_000, bitrate);
+        long bitrate = Mp4Encoder.ComputeBitrate(7680, 4320, 60, GifSizePreset.Compact);
+        Assert.Equal(60_000_000, bitrate);
     }
 
     [Theory]
-    [InlineData(GifSizePreset.Max, 8_000_000, 64_000_000)]
-    [InlineData(GifSizePreset.Quality, 2_000_000, 16_000_000)]
-    [InlineData(GifSizePreset.Balanced, 1_500_000, 10_000_000)]
-    [InlineData(GifSizePreset.Compact, 1_000_000, 6_000_000)]
-    [InlineData(GifSizePreset.Minimal, 500_000, 3_000_000)]
+    [InlineData(GifSizePreset.Max, 12_000_000, 400_000_000)]
+    [InlineData(GifSizePreset.Quality, 4_000_000, 160_000_000)]
+    [InlineData(GifSizePreset.Balanced, 1_500_000, 100_000_000)]
+    [InlineData(GifSizePreset.Compact, 1_000_000, 60_000_000)]
+    [InlineData(GifSizePreset.Minimal, 500_000, 30_000_000)]
     public void ComputeBitrate_NeverEscapesItsOwnClampedBand(GifSizePreset preset, long min, long max)
     {
         Assert.InRange(Mp4Encoder.ComputeBitrate(1, 1, 1, preset), min, max);
@@ -172,10 +172,10 @@ public class Mp4EncoderTests
     }
 
     [Fact]
-    public void ComputeBitrate_Minimal_HugeSelection_ClampsToTheThreeMbpsCeiling()
+    public void ComputeBitrate_Minimal_HugeSelection_StaysUnderTheCeiling()
     {
-        long bitrate = Mp4Encoder.ComputeBitrate(3840, 2160, 60, GifSizePreset.Minimal);
-        Assert.Equal(3_000_000, bitrate);
+        long bitrate = Mp4Encoder.ComputeBitrate(7680, 4320, 60, GifSizePreset.Minimal);
+        Assert.Equal(29_859_839, bitrate); // 0.015 bits a pixel, one ulp short
     }
 
     [Fact]

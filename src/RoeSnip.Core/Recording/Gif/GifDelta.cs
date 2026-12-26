@@ -1,4 +1,7 @@
 using System;
+using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using RoeSnip.Core.Capture;
 
 namespace RoeSnip.Core.Recording.Gif;
@@ -73,12 +76,99 @@ public static class GifDelta
         double ditherStrength = 1.0,
         GifDiffusionBuffers? diffusion = null)
     {
+        for (int y = box.Top; y < box.Bottom; y++)
+        {
+            DiffRow(currentPixelsBgra, lastPaintedPixelsBgra, indexScratch, canvasWidth, y, box.Left, box.Right,
+                paintAll: !allowTransparency, channelTolerance, out _, out _);
+        }
+        Paint(currentPixelsBgra, indexScratch, canvasWidth, box, lut, paletteBgr, transparentIndex,
+            ditherErrorFloor, lossyRunThresholdSq, ditherMode, ditherStrength, diffusion);
+    }
+
+    /// <summary>Marks what a new frame paints in one row (1 = painted, 0 = within tolerance of the
+    /// baseline) and advances the baseline to the source value of exactly those pixels. This is all
+    /// one frame needs from the one before it, whatever colours either ends up with, which is what
+    /// lets the encoder work on several frames at once. Returns whether anything is painted, with the
+    /// first and last painted column.</summary>
+    internal static bool DiffRow(ReadOnlySpan<byte> current, byte[] baseline, byte[] mask, int canvasWidth, int y,
+        int left, int right, bool paintAll, byte tolerance, out int first, out int last)
+    {
+        first = -1;
+        last = -1;
+        int row = y * canvasWidth;
+        if (paintAll)
+        {
+            mask.AsSpan(row + left, right - left).Fill(1);
+            var from = MemoryMarshal.Cast<byte, uint>(current).Slice(row + left, right - left);
+            var to = MemoryMarshal.Cast<byte, uint>(baseline.AsSpan()).Slice(row + left, right - left);
+            for (int i = 0; i < from.Length; i++) to[i] = from[i] | 0xFF000000u;
+            first = left;
+            last = right - 1;
+            return right > left;
+        }
+
+        var cur = MemoryMarshal.Cast<byte, uint>(current).Slice(row, canvasWidth);
+        var prev = MemoryMarshal.Cast<byte, uint>(baseline.AsSpan()).Slice(row, canvasWidth);
+        var marks = mask.AsSpan(row, canvasWidth);
+        int x = left;
+        int lanes = Vector<uint>.Count;
+        var tol = new Vector<byte>(tolerance);
+        var color = new Vector<uint>(0x00FFFFFFu);
+        while (x < right)
+        {
+            if (x + lanes <= right)
+            {
+                var a = Vector.AsVectorByte(new Vector<uint>(cur.Slice(x)) & color);
+                var b = Vector.AsVectorByte(new Vector<uint>(prev.Slice(x)) & color);
+                if (Vector.LessThanOrEqualAll(Vector.Max(a, b) - Vector.Min(a, b), tol))
+                {
+                    marks.Slice(x, lanes).Clear();
+                    x += lanes;
+                    continue;
+                }
+            }
+            int stop = Math.Min(right, x + lanes);
+            for (; x < stop; x++)
+            {
+                uint c = cur[x], q = prev[x];
+                if (Math.Abs((int)(c & 0xFF) - (int)(q & 0xFF)) <= tolerance
+                    && Math.Abs((int)((c >> 8) & 0xFF) - (int)((q >> 8) & 0xFF)) <= tolerance
+                    && Math.Abs((int)((c >> 16) & 0xFF) - (int)((q >> 16) & 0xFF)) <= tolerance)
+                {
+                    marks[x] = 0;
+                    continue;
+                }
+                marks[x] = 1;
+                prev[x] = c | 0xFF000000u;
+                if (first < 0) first = x;
+                last = x;
+            }
+        }
+        return first >= 0;
+    }
+
+    /// <summary>Turns the marks of <see cref="DiffRow"/> inside <paramref name="box"/> into palette
+    /// indices, in place: unmarked pixels become <paramref name="transparentIndex"/>.</summary>
+    internal static void Paint(
+        ReadOnlySpan<byte> currentPixelsBgra,
+        byte[] indexScratch,
+        int canvasWidth,
+        RectPhysical box,
+        GifNearestColorLut lut,
+        byte[] paletteBgr,
+        int transparentIndex,
+        byte ditherErrorFloor,
+        int lossyRunThresholdSq,
+        GifDitherMode ditherMode,
+        double ditherStrength,
+        GifDiffusionBuffers? diffusion)
+    {
         if (diffusion != null && ditherMode is GifDitherMode.FloydSteinberg or GifDitherMode.SierraLite)
         {
-            ClassifyAndPaintDiffused(
-                currentPixelsBgra, lastPaintedPixelsBgra, indexScratch, canvasWidth, box, lut, paletteBgr,
-                transparentIndex, allowTransparency, channelTolerance, ditherErrorFloor, lossyRunThresholdSq,
-                ditherMode == GifDitherMode.FloydSteinberg, (float)ditherStrength, diffusion);
+            PaintDiffused(
+                currentPixelsBgra, indexScratch, canvasWidth, box, lut, paletteBgr,
+                transparentIndex, ditherErrorFloor, lossyRunThresholdSq,
+                ditherMode == GifDitherMode.FloydSteinberg, (float)ditherStrength, diffusion!);
             return;
         }
 
@@ -96,19 +186,12 @@ public static class GifDelta
                 byte g = currentPixelsBgra[po + 1];
                 byte r = currentPixelsBgra[po + 2];
 
-                if (allowTransparency)
+                if (indexScratch[po >> 2] == 0)
                 {
-                    byte lb = lastPaintedPixelsBgra[po];
-                    byte lg = lastPaintedPixelsBgra[po + 1];
-                    byte lr = lastPaintedPixelsBgra[po + 2];
-                    int db = Math.Abs(b - lb), dg = Math.Abs(g - lg), dr = Math.Abs(r - lr);
-                    if (db <= channelTolerance && dg <= channelTolerance && dr <= channelTolerance)
-                    {
-                        // Not painted - leave lastPaintedIndex untouched (see class doc: a lossy
-                        // candidate later in the row can still look back across this gap).
-                        indexScratch[po >> 2] = (byte)transparentIndex;
-                        continue;
-                    }
+                    // Not painted - leave lastPaintedIndex untouched (see class doc: a lossy
+                    // candidate later in the row can still look back across this gap).
+                    indexScratch[po >> 2] = (byte)transparentIndex;
+                    continue;
                 }
 
                 // Lossy run-extension fast path (disabled when lossyRunThresholdSq is 0, the default
@@ -123,10 +206,6 @@ public static class GifDelta
                     if (runDist <= lossyRunThresholdSq)
                     {
                         indexScratch[po >> 2] = (byte)lastPaintedIndex;
-                        lastPaintedPixelsBgra[po] = b;
-                        lastPaintedPixelsBgra[po + 1] = g;
-                        lastPaintedPixelsBgra[po + 2] = r;
-                        lastPaintedPixelsBgra[po + 3] = 255;
                         continue;
                     }
                 }
@@ -153,14 +232,6 @@ public static class GifDelta
                 }
 
                 indexScratch[po >> 2] = (byte)finalIndex;
-                // Reached only for pixels that are actually painted this frame - either because
-                // allowTransparency is false (every pixel in the box counts as painted: first
-                // frame / keyframe) or because this one exceeded tolerance above. Either way the
-                // baseline advances to this frame's source value, never the quantized one.
-                lastPaintedPixelsBgra[po] = b;
-                lastPaintedPixelsBgra[po + 1] = g;
-                lastPaintedPixelsBgra[po + 2] = r;
-                lastPaintedPixelsBgra[po + 3] = 255;
                 lastPaintedIndex = finalIndex; // always a real palette entry, never transparentIndex
             }
         }
@@ -174,118 +245,106 @@ public static class GifDelta
     /// the forward pixel and the next row. Error is never carried across an unchanged (transparent)
     /// pixel or a lossy-run reuse, and whatever lands on an unchanged pixel is ignored when that pixel
     /// is classified - diffusion only ever touches pixels painted this frame.</summary>
-    private static void ClassifyAndPaintDiffused(
+    private static void PaintDiffused(
         ReadOnlySpan<byte> currentPixelsBgra,
-        byte[] lastPaintedPixelsBgra,
         byte[] indexScratch,
         int canvasWidth,
         RectPhysical box,
         GifNearestColorLut lut,
         byte[] paletteBgr,
         int transparentIndex,
-        bool allowTransparency,
-        byte channelTolerance,
         byte ditherErrorFloor,
         int lossyRunThresholdSq,
         bool floydSteinberg,
         float strength,
         GifDiffusionBuffers buffers)
     {
-        const float MaxCarry = 32f;
+        // B,G,R as the first three lanes of one vector: the same float operations in the same order as a
+        // channel at a time.
+        var maxCarry = Vector128.Create(32f);
+        var top = Vector128.Create(255f);
+        var half = Vector128.Create(0.5f);
+        var gain = Vector128.Create(strength);
+        var floor = Vector128.Create((float)ditherErrorFloor, ditherErrorFloor, ditherErrorFloor, float.MaxValue);
+        var forward = Vector128.Create(floydSteinberg ? 7f / 16f : 0.5f);
+        var behind = Vector128.Create(floydSteinberg ? 3f / 16f : 0.25f);
+        var under = Vector128.Create(floydSteinberg ? 5f / 16f : 0.25f);
+        var ahead = Vector128.Create(1f / 16f);
+        int colors = Math.Min(paletteBgr.Length / 3, 256);
+        Span<Vector128<float>> palette = stackalloc Vector128<float>[256];
+        for (int i = 0; i < colors; i++)
+        {
+            palette[i] = Vector128.Create((float)paletteBgr[i * 3], paletteBgr[i * 3 + 1], paletteBgr[i * 3 + 2], 0f);
+        }
         float[] cur = buffers.Current;
         float[] next = buffers.Next;
         Array.Clear(cur, 0, cur.Length);
         Array.Clear(next, 0, next.Length);
+        var pixels = MemoryMarshal.Cast<byte, uint>(currentPixelsBgra);
+        bool lossy = lossyRunThresholdSq > 0;
 
         for (int y = box.Top; y < box.Bottom; y++)
         {
-            int rowOffset = y * canvasWidth * 4;
+            var row = pixels.Slice(y * canvasWidth, canvasWidth);
+            var index = indexScratch.AsSpan(y * canvasWidth, canvasWidth);
             bool rightToLeft = ((y - box.Top) & 1) != 0;
             int dir = rightToLeft ? -1 : 1;
             int xStart = rightToLeft ? box.Right - 1 : box.Left;
             int xEnd = rightToLeft ? box.Left - 1 : box.Right;
-            float carryB = 0, carryG = 0, carryR = 0;
+            var carry = Vector128<float>.Zero;
             int lastPaintedIndex = -1;
+            ref float above = ref MemoryMarshal.GetArrayDataReference(cur);
+            ref float below = ref MemoryMarshal.GetArrayDataReference(next);
 
             for (int x = xStart; x != xEnd; x += dir)
             {
-                int po = rowOffset + x * 4;
-                byte b = currentPixelsBgra[po];
-                byte g = currentPixelsBgra[po + 1];
-                byte r = currentPixelsBgra[po + 2];
-
-                if (allowTransparency)
+                if (index[x] == 0)
                 {
-                    int db = Math.Abs(b - lastPaintedPixelsBgra[po]);
-                    int dg = Math.Abs(g - lastPaintedPixelsBgra[po + 1]);
-                    int dr = Math.Abs(r - lastPaintedPixelsBgra[po + 2]);
-                    if (db <= channelTolerance && dg <= channelTolerance && dr <= channelTolerance)
+                    index[x] = (byte)transparentIndex;
+                    carry = Vector128<float>.Zero;
+                    continue;
+                }
+                uint color = row[x];
+                if (lossy && lastPaintedIndex >= 0)
+                {
+                    int rpo = lastPaintedIndex * 3;
+                    if (GifColorDistance.RedmeanSquared((byte)color, (byte)(color >> 8), (byte)(color >> 16),
+                        paletteBgr[rpo], paletteBgr[rpo + 1], paletteBgr[rpo + 2]) <= lossyRunThresholdSq)
                     {
-                        indexScratch[po >> 2] = (byte)transparentIndex;
-                        carryB = carryG = carryR = 0;
+                        index[x] = (byte)lastPaintedIndex;
+                        carry = Vector128<float>.Zero;
                         continue;
                     }
                 }
 
-                int finalIndex = 0;
-                float eb = 0, eg = 0, er = 0;
-                bool reused = false;
-
-                if (lossyRunThresholdSq > 0 && lastPaintedIndex >= 0)
+                int finalIndex = lut.Lookup(color);
+                var source = Vector128.ConvertToSingle(Vector128.Create(
+                    (int)(color & 0xFF), (int)((color >> 8) & 0xFF), (int)((color >> 16) & 0xFF), 0));
+                if (!Vector128.GreaterThanAny(Vector128.Abs(source - palette[finalIndex]), floor))
                 {
-                    int rpo = lastPaintedIndex * 3;
-                    if (GifColorDistance.RedmeanSquared(b, g, r, paletteBgr[rpo], paletteBgr[rpo + 1], paletteBgr[rpo + 2]) <= lossyRunThresholdSq)
-                    {
-                        finalIndex = lastPaintedIndex;
-                        reused = true;
-                    }
+                    index[x] = (byte)finalIndex; // close enough: no error to pass on
+                    lastPaintedIndex = finalIndex;
+                    carry = Vector128<float>.Zero;
+                    continue;
                 }
 
-                if (!reused)
-                {
-                    int nearest = lut.Lookup(b, g, r);
-                    int pbo = nearest * 3;
-                    int maxChannelError = Math.Max(Math.Abs(b - paletteBgr[pbo]),
-                        Math.Max(Math.Abs(g - paletteBgr[pbo + 1]), Math.Abs(r - paletteBgr[pbo + 2])));
-                    finalIndex = nearest;
-                    if (maxChannelError > ditherErrorFloor)
-                    {
-                        int ei = (x + 1) * 3;
-                        float vb = Math.Clamp(b + carryB + cur[ei], 0f, 255f);
-                        float vg = Math.Clamp(g + carryG + cur[ei + 1], 0f, 255f);
-                        float vr = Math.Clamp(r + carryR + cur[ei + 2], 0f, 255f);
-                        finalIndex = lut.Lookup((byte)(vb + 0.5f), (byte)(vg + 0.5f), (byte)(vr + 0.5f));
-                        int fo = finalIndex * 3;
-                        eb = Math.Clamp(vb - paletteBgr[fo], -MaxCarry, MaxCarry) * strength;
-                        eg = Math.Clamp(vg - paletteBgr[fo + 1], -MaxCarry, MaxCarry) * strength;
-                        er = Math.Clamp(vr - paletteBgr[fo + 2], -MaxCarry, MaxCarry) * strength;
-                    }
-                }
-
-                indexScratch[po >> 2] = (byte)finalIndex;
-                lastPaintedPixelsBgra[po] = b;
-                lastPaintedPixelsBgra[po + 1] = g;
-                lastPaintedPixelsBgra[po + 2] = r;
-                lastPaintedPixelsBgra[po + 3] = 255;
+                nuint slot = (nuint)(x + 1) * 4; // the buffers are padded by one pixel each side
+                var v = Vector128.Min(Vector128.Max(
+                    source + carry + Vector128.LoadUnsafe(ref above, slot), Vector128<float>.Zero), top);
+                var rounded = Vector128.ConvertToInt32(v + half);
+                finalIndex = lut.Lookup((uint)(rounded.GetElement(0) | (rounded.GetElement(1) << 8) | (rounded.GetElement(2) << 16)));
+                index[x] = (byte)finalIndex;
                 lastPaintedIndex = finalIndex;
+                var error = Vector128.Min(Vector128.Max(v - palette[finalIndex], -maxCarry), maxCarry) * gain;
 
-                // Distribute: forward pixel via the running carry, the row below via the buffer
-                // (slot x+1 because the buffers are padded by one pixel each side).
-                int back = (x - dir + 1) * 3;
-                int below = (x + 1) * 3;
+                carry = error * forward;
+                nuint back = (nuint)(x - dir + 1) * 4;
+                (Vector128.LoadUnsafe(ref below, back) + error * behind).StoreUnsafe(ref below, back);
+                (Vector128.LoadUnsafe(ref below, slot) + error * under).StoreUnsafe(ref below, slot);
                 if (floydSteinberg)
                 {
-                    int fwd = (x + dir + 1) * 3;
-                    carryB = eb * (7f / 16f); carryG = eg * (7f / 16f); carryR = er * (7f / 16f);
-                    next[back] += eb * (3f / 16f); next[back + 1] += eg * (3f / 16f); next[back + 2] += er * (3f / 16f);
-                    next[below] += eb * (5f / 16f); next[below + 1] += eg * (5f / 16f); next[below + 2] += er * (5f / 16f);
-                    next[fwd] += eb * (1f / 16f); next[fwd + 1] += eg * (1f / 16f); next[fwd + 2] += er * (1f / 16f);
-                }
-                else
-                {
-                    carryB = eb * 0.5f; carryG = eg * 0.5f; carryR = er * 0.5f;
-                    next[back] += eb * 0.25f; next[back + 1] += eg * 0.25f; next[back + 2] += er * 0.25f;
-                    next[below] += eb * 0.25f; next[below + 1] += eg * 0.25f; next[below + 2] += er * 0.25f;
+                    nuint fwd = (nuint)(x + dir + 1) * 4;
+                    (Vector128.LoadUnsafe(ref below, fwd) + error * ahead).StoreUnsafe(ref below, fwd);
                 }
             }
 
@@ -297,7 +356,7 @@ public static class GifDelta
     private static byte ClampByte(double v) => (byte)Math.Clamp(Math.Round(v), 0, 255);
 }
 
-/// <summary>Reusable row buffers for the error-diffusion dither (two rows of B,G,R float error, padded one
+/// <summary>Reusable row buffers for the error-diffusion dither (two rows of B,G,R,0 float error, padded one
 /// pixel each side), allocated once per encoder. Only the encoder thread touches them.</summary>
 public sealed class GifDiffusionBuffers
 {
@@ -306,7 +365,7 @@ public sealed class GifDiffusionBuffers
 
     public GifDiffusionBuffers(int canvasWidth)
     {
-        Current = new float[(canvasWidth + 2) * 3];
-        Next = new float[(canvasWidth + 2) * 3];
+        Current = new float[(canvasWidth + 2) * 4];
+        Next = new float[(canvasWidth + 2) * 4];
     }
 }

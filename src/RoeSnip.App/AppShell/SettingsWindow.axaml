@@ -200,6 +200,8 @@
               </ComboBox>
             </Grid>
             <CheckBox x:Name="RecShowCursorCheck" Content="Show mouse pointer"/>
+            <CheckBox x:Name="RecSmoothMotionCheck" Content="Smooth fast motion"
+                      ToolTip.Tip="Games and video that run faster than the recording: blend the extra frames instead of dropping them"/>
 
             <Border Height="1" Margin="0,4" Background="{StaticResource RlBorderBrush}"/>
             <TextBlock Text="GIF" FontWeight="SemiBold" Foreground="{StaticResource RlTextPrimaryBrush}"/>

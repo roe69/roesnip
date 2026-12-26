@@ -55,6 +55,7 @@ public static class ScksnapProtocol
     public const byte RecordCursor = 1;
     public const byte RecordMicrophone = 2;
     public const byte RecordSystemAudio = 4;
+    public const byte RecordSmoothMotion = 8;
 
     public const byte AudioMicrophoneActive = 1;
     public const byte AudioSystemActive = 2;

@@ -260,12 +260,15 @@ internal sealed unsafe class HdrScreenCastStream : IScreenCastStream
         if (_stream == IntPtr.Zero) return "pw_stream_new failed";
         _self = GCHandle.Alloc(this);
         pw_stream_add_listener(_stream, _hook, _events, GCHandle.ToIntPtr(_self));
-        byte[] format = Is8Bit ? SpaPod.SdrDmaBufEnumFormat(modifiers) : SpaPod.HdrEnumFormat(modifiers);
-        fixed (byte* f = format)
+        byte[] every = Is8Bit ? SpaPod.SdrDmaBufEnumFormat(modifiers, true) : SpaPod.HdrEnumFormat(modifiers, true);
+        byte[] plain = Is8Bit ? SpaPod.SdrDmaBufEnumFormat(modifiers) : SpaPod.HdrEnumFormat(modifiers);
+        fixed (byte* e = every)
+        fixed (byte* f = plain)
         {
-            IntPtr* list = stackalloc IntPtr[1];
-            list[0] = (IntPtr)f;
-            int rc = pw_stream_connect(_stream, 0 /* input */, Geometry.NodeId, FlagAutoconnect | FlagDontReconnect, list, 1);
+            IntPtr* list = stackalloc IntPtr[2];
+            list[0] = (IntPtr)e;
+            list[1] = (IntPtr)f;
+            int rc = pw_stream_connect(_stream, 0 /* input */, Geometry.NodeId, FlagAutoconnect | FlagDontReconnect, list, 2);
             if (rc < 0) return $"pw_stream_connect returned {rc}";
         }
         return null;
@@ -757,6 +760,16 @@ internal sealed unsafe class HdrScreenCastStream : IScreenCastStream
             int top = same ? Math.Clamp(srcTop, 0, Math.Max(0, bh - outHeight)) : 0;
             int w = same ? Math.Min(outWidth, bw - left) : bw;
             int h = same ? Math.Min(outHeight, bh - top) : bh;
+            if (same && w == outWidth && h == outHeight && dest.Length >= w * h * 4 && _owner.Gl.ReadsBgra && !_bgraOff)
+            {
+                // The imported BGRx frame samples as alpha 1, so the bytes are final as they come.
+                if (_owner.Gl.ReadBytes(_target, left, top, w, h, dest, bgra: true) is null)
+                {
+                    presentedNs = _target.ReadPresentedNs;
+                    return true;
+                }
+                _bgraOff = true;
+            }
             if (_rawBuffer is null || _rawBuffer.Length != w * h * 4) _rawBuffer = new byte[w * h * 4];
             if (_owner.Gl.ReadBytes(_target, left, top, w, h, _rawBuffer) is not null) return false;
             presentedNs = _target.ReadPresentedNs;
@@ -787,6 +800,63 @@ internal sealed unsafe class HdrScreenCastStream : IScreenCastStream
         return true;
     }
 
+    public IRegionBlend? CreateBlend(int width, int height, int monitorWidth, int monitorHeight, ToneMapOptions toneMap)
+    {
+        var (bw, bh) = BufferSize;
+        if (bw != monitorWidth || bh != monitorHeight || width > bw || height > bh) return null;
+        var blend = _owner.Gl.CreateBlend(width, height, out string why);
+        if (blend is not null) return new RegionBlend(this, blend, toneMap, monitorWidth, monitorHeight);
+        FileLog.Write($"RoeSnip: motion blend unavailable ({why}); recording whole frames only");
+        return null;
+    }
+
+    private sealed class RegionBlend : IRegionBlend
+    {
+        private readonly HdrScreenCastStream _stream;
+        private readonly DmaBufGl.Blend _blend;
+        private readonly ToneMapOptions _toneMap;
+        private readonly MonitorInfo _monitor;
+
+        public RegionBlend(HdrScreenCastStream stream, DmaBufGl.Blend blend, ToneMapOptions toneMap, int monitorWidth, int monitorHeight)
+        {
+            _stream = stream;
+            _blend = blend;
+            _toneMap = toneMap;
+            _monitor = new MonitorInfo(0, "hdr", "hdr", new RectPhysical(0, 0, monitorWidth, monitorHeight),
+                96, 96, 1.0, true, PqBt2020.ReferenceWhiteNits, 1000.0, false);
+        }
+
+        public bool Load(int left, int top, out long sequence, out long presentedNs)
+        {
+            sequence = _stream.Sequence;
+            presentedNs = 0;
+            lock (_stream._gate)
+            {
+                if (_stream._target is not { } t || t.Width != _monitor.BoundsPx.Width || t.Height != _monitor.BoundsPx.Height) return false;
+                left = Math.Clamp(left, 0, t.Width - _blend.Width);
+                top = Math.Clamp(top, 0, t.Height - _blend.Height);
+                if (Report(_stream._owner.Gl.BlendLoad(_blend, t, left, top, _stream.Is8Bit, _toneMap, _monitor))) return false;
+                presentedNs = t.ReadPresentedNs;
+                return true;
+            }
+        }
+
+        public void Add(float held, float next) => _stream._owner.Gl.BlendAdd(_blend, held, next);
+
+        public void Swap() => _stream._owner.Gl.BlendSwap(_blend);
+
+        public bool Finish(byte[]? dest) => !Report(_stream._owner.Gl.BlendFinish(_blend, dest));
+
+        private static bool Report(string? error)
+        {
+            if (error is not null) FileLog.Write($"RoeSnip: motion blend failed ({error}); recording whole frames only");
+            return error is not null;
+        }
+
+        public void Dispose() => _stream._owner.Gl.DestroyBlend(_blend);
+    }
+
+    private bool _bgraOff;
     private byte[]? _rawBuffer;
     private byte[]? _halfBuffer;
 

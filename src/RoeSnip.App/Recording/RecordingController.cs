@@ -400,7 +400,7 @@ public sealed class RecordingSession
                 RecRateControl = f.RecRateControl, RecQuality = f.RecQuality, RecBitrateKbps = f.RecBitrateKbps,
                 RecEncoder = f.RecEncoder, RecKeyframeSeconds = f.RecKeyframeSeconds,
                 RecAudioBitrateKbps = f.RecAudioBitrateKbps, RecScalePercent = f.RecScalePercent,
-                RecShowCursor = f.RecShowCursor, RecCountdownSeconds = f.RecCountdownSeconds,
+                RecShowCursor = f.RecShowCursor, RecSmoothMotion = f.RecSmoothMotion, RecCountdownSeconds = f.RecCountdownSeconds,
                 RecMaxDurationSeconds = f.RecMaxDurationSeconds, RecGifColors = f.RecGifColors,
                 RecGifDither = f.RecGifDither, RecGifDitherStrength = f.RecGifDitherStrength,
                 RecGifLoopCount = f.RecGifLoopCount,
@@ -454,6 +454,7 @@ public sealed class RecordingSession
                 _recorder = new RegionRecorder(_captureMonitor, MultiMonitorRecording.ToMonitorRelative(selectionAbs, _captureMonitor), _targetFps, _fixedToneMapOpts);
                 _recorder.Faulted += OnRecorderFaulted;
                 _recorder.SetShowCursor(_recOptions.ShowCursor);
+                _recorder.SetSmoothMotion(_recOptions.SmoothMotion, _format == RecordingFormat.Gif);
             }
             // A spanning take's recorders start below, once the encoder can take frames.
 
@@ -477,9 +478,20 @@ public sealed class RecordingSession
                     : _recOptions.ScaledSize(_selectionPx.Width, _selectionPx.Height);
                 _scaled = !OperatingSystem.IsMacOS()
                     && (_outWidth != _selectionPx.Width || _outHeight != _selectionPx.Height);
-                _encoder = Mp4VideoEncoderRegistry.Create(
+                IVideoEncoder CreateMp4() => Mp4VideoEncoderRegistry.Create(
                     _tempPath, _outWidth, _outHeight, _targetFps,
                     withAudio: _audio is not null, preset: _mp4SizePreset, options: _recOptions);
+                try
+                {
+                    _encoder = CreateMp4();
+                }
+                catch (Exception ex) when (!OperatingSystem.IsMacOS()
+                    && H264Limits.NeedsFit(_outWidth, _outHeight, out int fitWidth, out int fitHeight))
+                {
+                    FileLog.Write($"RoeSnip: no encoder takes {_outWidth}x{_outHeight} ({ex.Message}); recording at {fitWidth}x{fitHeight}");
+                    (_outWidth, _outHeight, _scaled) = (fitWidth, fitHeight, true);
+                    _encoder = CreateMp4();
+                }
                 _audioTrackEnabled = _encoder.HasAudio;
             }
             else
@@ -606,6 +618,7 @@ public sealed class RecordingSession
                 ComputeFixedToneMapOpts(dest));
             next.Faulted += OnRecorderFaulted;
             next.SetShowCursor(_recOptions.ShowCursor);
+            next.SetSmoothMotion(_recOptions.SmoothMotion, _format == RecordingFormat.Gif);
             next.Paused = _paused; // a handoff while reviewing must not start capturing
             next.Start();
         }
@@ -647,6 +660,7 @@ public sealed class RecordingSession
                 recorders[i] = new RegionRecorder(slots[i].Monitor, slots[i].MonitorRelativeCrop, _targetFps, slots[i].ToneMap);
                 recorders[i].Faulted += OnRecorderFaulted;
                 recorders[i].SetShowCursor(_recOptions.ShowCursor);
+                recorders[i].SetSmoothMotion(_recOptions.SmoothMotion, _format == RecordingFormat.Gif);
                 recorders[i].Paused = _paused;
             }
             foreach (var r in recorders)

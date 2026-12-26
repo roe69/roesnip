@@ -40,7 +40,7 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
         _height = selectionPx.Height;
         _targetFps = targetFps;
         _originPacked = Pack(selectionPx.Left, selectionPx.Top);
-        _queue = Channel.CreateBounded<RegionCaptureFrame>(new BoundedChannelOptions(3)
+        _queue = Channel.CreateBounded<RegionCaptureFrame>(new BoundedChannelOptions(Math.Max(3, targetFps / 12)) // a blend can finish several frames at once
         {
             FullMode = BoundedChannelFullMode.DropOldest,
             SingleReader = true,
@@ -65,6 +65,14 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
 
     private volatile bool _showCursor = true;
     public void SetShowCursor(bool show) => _showCursor = show;
+
+    private volatile bool _smoothMotion = true;
+    private volatile bool _gif;
+    public void SetSmoothMotion(bool smooth, bool gif)
+    {
+        _smoothMotion = smooth;
+        _gif = gif;
+    }
 
     /// <summary>A screencast-backed source, or the portable polled source when no stream for the
     /// monitor can be opened (the polled one then goes through the capture backend).</summary>
@@ -138,6 +146,46 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
         var notes = stream.Notes;
         var noteBuffer = new FrameNote[64];
         long watchedPacked = long.MinValue;
+        // A source faster than the take: every frame is blended into the output frames it was shown in.
+        var clock = new MotionBlendClock(_targetFps, Stopwatch.Frequency, _gif ? Stopwatch.Frequency / 100 : 0);
+        IRegionBlend? blend = null;
+        bool canBlend = _smoothMotion;
+        bool regionChanged = false; // a frame since the last one loaded (possibly) changed the region
+        double blendMs = 0;
+        void StopBlending()
+        {
+            if (!clock.Running) return;
+            clock.End();
+            blend!.Finish(null);
+        }
+        bool BlendTo(long until, long packed, PipeWireCursorReader.State? cursor)
+        {
+            while (clock.Step(until, out var step))
+            {
+                blend!.Add(step.Held, step.Next);
+                if (!step.End) continue;
+                var pixels = step.Emit ? _pool.Rent() : null;
+                if (!blend.Finish(pixels)) return false;
+                if (pixels is null) continue;
+                schedule.NoteBlended(step.Stamp);
+                Emit(pixels, step.Stamp, packed, cursor);
+            }
+            return true;
+        }
+        void Emit(byte[] pixels, long stamp, long packed, PipeWireCursorReader.State? cursor)
+        {
+            if (_showCursor && cursor is { Valid: true, Sprite: { } sprite })
+            {
+                var (mx, my) = ScreenCastCursor.ToMonitorPx(cursor, _monitor);
+                CursorCompositor.Draw(pixels, _width, _height, sprite, mx - (int)(packed >> 32), my - (int)(uint)packed);
+            }
+            var frame = new CapturedFrame(FrameFormat.Bgra8Srgb, _width, _height, _width * 4, pixels,
+                _monitor, sdrWhiteInBufferUnits: 1.0, _pool.Return);
+            if (!_queue.Writer.TryWrite(new RegionCaptureFrame(frame, stamp, schedule.Pacing)))
+            {
+                frame.Dispose();
+            }
+        }
         void DrainNotes(long at)
         {
             int count;
@@ -145,7 +193,11 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
             {
                 for (int i = 0; i < count; i++)
                 {
-                    schedule.Observe(SpaFrameClock.ToTicks(noteBuffer[i].PresentedNs), at, 1, noteBuffer[i].Change);
+                    long pts = SpaFrameClock.ToTicks(noteBuffer[i].PresentedNs);
+                    schedule.Observe(pts, at, 1, noteBuffer[i].Change);
+                    if (noteBuffer[i].Change == RegionChange.Unchanged) continue;
+                    clock.Observe(pts);
+                    regionChanged = true;
                 }
             }
         }
@@ -161,6 +213,9 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
                 var cursor = _live?.Cursor?.Get(_nodeId);
                 if (Paused)
                 {
+                    long pausedAt = Stopwatch.GetTimestamp();
+                    if (clock.Running) BlendTo(pausedAt + schedule.Offset, lastPacked, lastCursor);
+                    StopBlending();
                     schedule.Restart();
                     Thread.Sleep(pollMs);
                     continue;
@@ -186,6 +241,58 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
                 bool newVideo = seq != lastSequence;
                 bool moved = packed != lastPacked;
                 bool newCursor = !ReferenceEquals(cursor, lastCursor);
+                if (canBlend && notes is not null && schedule.Started && clock.Active(now))
+                {
+                    long b0 = Stopwatch.GetTimestamp();
+                    blend ??= stream.CreateBlend(_width, _height, _monitor.BoundsPx.Width, _monitor.BoundsPx.Height, _toneMap);
+                    canBlend = blend is not null;
+                    bool starting = !clock.Running;
+                    bool load = starting || moved || (newVideo && regionChanged);
+                    // A moved region is new content now, a frame when the compositor showed it.
+                    long shown = (moved || !newVideo ? now : videoPts) + schedule.Offset;
+                    if (canBlend && newCursor && !starting) clock.Touch();
+                    if (canBlend && load)
+                    {
+                        canBlend = blend!.Load((int)(packed >> 32), (int)(uint)packed, out long loaded, out long loadedNs);
+                        if (canBlend)
+                        {
+                            // The read can hold a newer frame than the one announced.
+                            if (loaded != seq && newVideo && !moved) shown = SpaFrameClock.ToTicks(loadedNs) + schedule.Offset;
+                            if (starting)
+                            {
+                                clock.Begin(shown, schedule.LastStamp, schedule.Origin);
+                            }
+                            else
+                            {
+                                clock.Arrive(shown);
+                                canBlend = BlendTo(shown, packed, cursor);
+                                clock.Arrived();
+                            }
+                            blend.Swap();
+                            lastSequence = loaded;
+                            lastPacked = packed;
+                            regionChanged = false;
+                        }
+                    }
+                    else if (canBlend)
+                    {
+                        canBlend = BlendTo(now + schedule.Offset - clock.Lag, packed, cursor);
+                        lastSequence = seq; // the region is the same in this frame
+                    }
+                    if (canBlend)
+                    {
+                        lastCursor = cursor;
+                        blendMs += Ms(Stopwatch.GetTimestamp() - b0);
+                        stream.WaitForFrameAfter(lastSequence, poll);
+                        continue;
+                    }
+                }
+                if (clock.Running)
+                {
+                    // Slower again: the picker goes on from here, starting with the picture as it is now.
+                    if (canBlend) canBlend = BlendTo(now + schedule.Offset, packed, cursor);
+                    StopBlending();
+                }
                 // A move or cursor-only change has no compositor pts: 0 stamps it now.
                 long presented = newVideo && !moved ? videoPts : 0;
                 if ((!newVideo && !moved && !newCursor) || !schedule.IsDue(presented, now))
@@ -222,21 +329,14 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
                 lastSequence = sequence;
                 lastPacked = packed;
                 lastCursor = cursor;
-                if (_showCursor && cursor is { Valid: true, Sprite: { } sprite })
-                {
-                    var (mx, my) = ScreenCastCursor.ToMonitorPx(cursor, _monitor);
-                    CursorCompositor.Draw(pixels, _width, _height, sprite, mx - left, my - top);
-                }
-                var frame = new CapturedFrame(FrameFormat.Bgra8Srgb, _width, _height, _width * 4, pixels,
-                    _monitor, sdrWhiteInBufferUnits: 1.0, _pool.Return);
-                if (!_queue.Writer.TryWrite(new RegionCaptureFrame(frame, stamp, schedule.Pacing)))
-                {
-                    frame.Dispose();
-                }
+                regionChanged = false;
+                Emit(pixels, stamp, packed, cursor);
                 long t2 = Stopwatch.GetTimestamp();
                 // convert = cursor + hand-off here; the stream's own colour work is inside readback.
                 _stats.Add(Ms(t1 - t0), Ms(t2 - t1), Ms(t2 - t0));
             }
+            // The take ends: what was still waiting for a newer frame belongs to it.
+            if (clock.Running) BlendTo(Stopwatch.GetTimestamp() + schedule.Offset, lastPacked, lastCursor);
         }
         catch (Exception ex)
         {
@@ -245,6 +345,8 @@ public sealed class LinuxRegionCaptureSource : IRegionCaptureSource
         finally
         {
             FileLog.Write("RoeSnip: " + _stats.Summary(Volatile.Read(ref _dropped)));
+            FileLog.Write("RoeSnip: " + clock.Summary(blendMs));
+            blend?.Dispose();
             if (notes is not null)
             {
                 // Missed = queued by mutter, never dequeued here (consumer-side loss); frames mutter

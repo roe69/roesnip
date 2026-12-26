@@ -81,7 +81,8 @@ public sealed class RecordingChrome : Window
     private readonly ToggleButton[] _sizeChips;
     private readonly GifSizePreset[] _sizeChipPresets;
     private readonly StackPanel _sizeRow;
-    private readonly Slider _fpsSlider;
+    private readonly Slider _fpsSlider; // its value is an index into _fpsSteps
+    private readonly System.Collections.Generic.IReadOnlyList<int> _fpsSteps;
     private readonly TextBlock _fpsValueLabel;
     private readonly StackPanel _fpsRow;
     private readonly TextBlock _qualityHeader;
@@ -260,11 +261,12 @@ public sealed class RecordingChrome : Window
         (int minFps, int maxFps) = format == RecordingFormat.Gif
             ? (RecordingSizeEstimator.GifMinFps, RecordingSizeEstimator.GifMaxFps)
             : (RecordingSizeEstimator.Mp4MinFps, RecordingSizeEstimator.Mp4MaxFps);
+        _fpsSteps = FpsSteps.Between(minFps, maxFps);
         _fpsSlider = new Slider
         {
-            Minimum = minFps,
-            Maximum = maxFps,
-            Value = fps,
+            Minimum = 0,
+            Maximum = _fpsSteps.Count - 1,
+            Value = FpsSteps.IndexOf(_fpsSteps, fps),
             IsSnapToTickEnabled = true,
             TickFrequency = 1,
             Width = 150,
@@ -287,7 +289,7 @@ public sealed class RecordingChrome : Window
         {
             if (e.Property == RangeBase.ValueProperty)
             {
-                ApplyFpsValue((int)Math.Round(_fpsSlider.Value));
+                ApplyFpsValue(_fpsSteps[(int)Math.Round(_fpsSlider.Value)]);
                 RestartFpsDebounce();
             }
         };
@@ -1179,11 +1181,11 @@ public sealed class RecordingChrome : Window
     /// reference's own InvokeFps.</summary>
     public void InvokeFps(int fps)
     {
-        if (fps < (int)_fpsSlider.Minimum || fps > (int)_fpsSlider.Maximum)
+        if (fps < _fpsSteps[0] || fps > _fpsSteps[^1])
         {
             throw new ArgumentOutOfRangeException(nameof(fps), fps, "fps is outside this format's slider range.");
         }
-        _fpsSlider.Value = fps;
+        _fpsSlider.Value = FpsSteps.IndexOf(_fpsSteps, fps);
         ApplyFpsValue(fps);
         PersistFpsNow();
     }

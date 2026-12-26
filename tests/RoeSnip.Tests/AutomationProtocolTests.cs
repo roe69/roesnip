@@ -132,10 +132,10 @@ public class AutomationProtocolTests
     }
 
     [Theory]
-    [InlineData(5)]   // range floor
-    [InlineData(50)]  // GIF's own ceiling - still inside the pure layer's 5-120 union range
+    [InlineData(1)]   // range floor
+    [InlineData(50)]  // GIF's own ceiling - still inside the pure layer's 1-360 union range
     [InlineData(37)]  // not a divisor of 100 - legal now that fps is a free integer, not four chips
-    [InlineData(120)] // MP4's own (and the union's) ceiling
+    [InlineData(360)] // MP4's own (and the union's) ceiling
     public void ValidateArgs_Fps_AcceptsAnyIntegerInTheUnionRange(int fps)
     {
         var request = AutomationProtocol.TryParseRequest($"{{\"cmd\":\"fps\",\"value\":{fps}}}", out _)!;
@@ -144,8 +144,7 @@ public class AutomationProtocolTests
 
     [Theory]
     [InlineData(0)]
-    [InlineData(4)]
-    [InlineData(121)]
+    [InlineData(361)]
     [InlineData(999)]
     public void ValidateArgs_Fps_RejectsValueOutsideTheUnionRange(int fps)
     {

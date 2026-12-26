@@ -241,8 +241,8 @@ bitrate tier) - see GifSizePresets.ForPreset's own doc comment for the exact cal
 
 #### `fps`
 
-`{"cmd":"fps","value":20}` - any integer from 5 up to the CURRENT recording format's own ceiling
-(GIF: 5-50; MP4: 5-120 - see `state`'s own `fpsRange` doc above). Quality/fps expansion workstream:
+`{"cmd":"fps","value":20}` - any integer from 1 up to the CURRENT recording format's own ceiling
+(GIF: 1-50; MP4: 1-360 - see `state`'s own `fpsRange` doc above). Quality/fps expansion workstream:
 fps is a free integer slider now, not four fixed chips per format - GIF's ceiling is still a HARD
 format limit (GIF89a's delay field is whole centiseconds and every real decoder clamps a 0-1cs
 delay to 10cs, so 2cs/50fps is the fastest legal frame time), but every integer up to that ceiling
@@ -254,7 +254,7 @@ long take instead of silently drifting.
 Only valid in `setup`, same as `preset` above. Sets the FPS slider to this value
 (`RecordingChrome.InvokeFps`, which moves the same slider a real drag would and persists
 immediately rather than waiting out the slider's drag-debounce window - see that method's own doc
-comment) and persists it, same as a completed drag. A value outside the pure 5-120 union range is
+comment) and persists it, same as a completed drag. A value outside the pure 1-360 union range is
 rejected immediately (no live session needed to catch it); a value inside that union but outside
 the CURRENT format's own narrower range (e.g. `55` while recording GIF, whose own ceiling is `50`)
 is rejected once a session exists, with an error naming the current format's own range. Errors with
@@ -264,7 +264,7 @@ the current phase if not in `setup`.
 --auto '{"cmd":"fps","value":20}'
 ```
 ```json
-{"ok":true,"mode":"setup","recordingFormat":"gif","preset":"quality","fps":20,"fpsRange":{"min":5,"max":50}, ...}
+{"ok":true,"mode":"setup","recordingFormat":"gif","preset":"quality","fps":20,"fpsRange":{"min":1,"max":50}, ...}
 ```
 
 #### `recopts`
@@ -274,7 +274,7 @@ sets any subset of the Settings > Recording options and saves them like the Sett
 (clamped; the next take reads them, a running take keeps its own). Fields (the same names `state`
 reports under `"recording"`): `rateControl` Auto|ConstantQuality|Bitrate, `quality` 1-51,
 `bitrateKbps`, `encoder` Auto|Hardware|Software, `keyframeSeconds`, `audioBitrateKbps`,
-`scalePercent` 10-100, `showCursor`, `countdownSeconds`, `maxDurationSeconds` (0 = no limit),
+`scalePercent` 10-100, `showCursor`, `smoothMotion`, `countdownSeconds`, `maxDurationSeconds` (0 = no limit),
 `gifColors` (0 = the tier's), `gifDither` Auto|None|Ordered|FloydSteinberg|SierraLite,
 `gifDitherStrength` 0-100, `gifLoopCount` (NETSCAPE count, 0 = forever). A bad value errors and
 nothing is saved. `state` always carries the resolved options as `"recording"`. Restore the
@@ -582,7 +582,7 @@ RoeSnip.exe --auto "{\"cmd\":\"select\",\"x\":100,\"y\":100,\"w\":800,\"h\":600}
 
 RoeSnip.exe --auto "{\"cmd\":\"record\",\"format\":\"gif\"}"
 :: {"ok":true,"mode":"setup","recordingFormat":"gif","preset":"quality","fps":25,
-::  "fpsRange":{"min":5,"max":50},
+::  "fpsRange":{"min":1,"max":50},
 ::  "estimateText":"~475.8 KB/s * 27.9 MB/min (varies with motion)",...}
 
 RoeSnip.exe --auto state

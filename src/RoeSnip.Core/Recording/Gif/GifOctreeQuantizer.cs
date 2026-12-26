@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 
 namespace RoeSnip.Core.Recording.Gif;
 
@@ -87,14 +88,21 @@ public sealed class GifOctreeQuantizer
         Reset();
 
         int pixelCount = paintedPixelsBgra.Length / 4;
-        for (int i = 0; i < pixelCount; i++)
+        var pixels = MemoryMarshal.Cast<byte, uint>(paintedPixelsBgra);
+        for (int i = 0; i < pixelCount;)
         {
-            int o = i * 4;
-            Insert(paintedPixelsBgra[o], paintedPixelsBgra[o + 1], paintedPixelsBgra[o + 2]);
+            uint color = pixels[i] & 0x00FFFFFFu;
+            byte b = (byte)color, g = (byte)(color >> 8), r = (byte)(color >> 16);
+            int run = 1;
+            while (i + run < pixelCount && (pixels[i + run] & 0x00FFFFFFu) == color) run++;
+            i += run;
+            Insert(b, g, r, 1);
             if (_leafCount > maxColors)
             {
                 ReduceUntil(maxColors);
             }
+            // The rest of a run ends in the leaf the first one (or that reduction) left: it adds no node.
+            if (run > 1) Insert(b, g, r, run - 1);
         }
 
         int outIndex = 0;
@@ -121,9 +129,17 @@ public sealed class GifOctreeQuantizer
     {
         int worst = 0;
         int pixelCount = paintedPixelsBgra.Length / 4;
+        // Colours seen recently: they cannot raise the worst case again.
+        Span<uint> seen = stackalloc uint[2048];
+        seen.Fill(uint.MaxValue);
+        var pixels = MemoryMarshal.Cast<byte, uint>(paintedPixelsBgra);
         for (int i = 0; i < pixelCount; i++)
         {
             int o = i * 4;
+            uint color = pixels[i] & 0x00FFFFFFu;
+            ref uint slot = ref seen[(int)((color * 2654435761u) >> 21)];
+            if (slot == color) continue;
+            slot = color;
             byte b = paintedPixelsBgra[o];
             byte g = paintedPixelsBgra[o + 1];
             byte r = paintedPixelsBgra[o + 2];
@@ -207,7 +223,7 @@ public sealed class GifOctreeQuantizer
     /// its bucket. This trades a little palette precision for never crashing or reallocating; it
     /// only engages on inputs pathological enough to exhaust <see cref="NodeCapacity"/> in the
     /// first place, which real screenshot content does not do.</summary>
-    private void Insert(byte b, byte g, byte r)
+    private void Insert(byte b, byte g, byte r, int count)
     {
         int node = _root;
         int level;
@@ -251,10 +267,10 @@ public sealed class GifOctreeQuantizer
             node = child;
         }
 
-        _pixelCount[node]++;
-        _sumB[node] += b;
-        _sumG[node] += g;
-        _sumR[node] += r;
+        _pixelCount[node] += count;
+        _sumB[node] += (long)b * count;
+        _sumG[node] += (long)g * count;
+        _sumR[node] += (long)r * count;
     }
 
     /// <summary>Collapses nodes one at a time - always at the deepest level that still has any

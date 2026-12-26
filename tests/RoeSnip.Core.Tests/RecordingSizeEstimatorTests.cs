@@ -13,25 +13,25 @@ public class RecordingSizeEstimatorTests
     [Fact]
     public void Mp4BytesPerSecond_QualityNoAudio_IsBitrateOverEight()
     {
-        // Mp4BitrateEstimator.ComputeBitrate(1280, 720, 30) = 2,764,800 (unclamped) -> /8 = 345,600 B/s.
-        double bps = RecordingSizeEstimator.Mp4BytesPerSecond(1280, 720, 30, GifSizePreset.Quality, audioEnabled: false);
-        Assert.Equal(345_600, bps);
+        // Mp4BitrateEstimator.ComputeBitrate(1280, 720, 60) = 5,529,600 (unclamped) -> /8 = 691,200 B/s.
+        double bps = RecordingSizeEstimator.Mp4BytesPerSecond(1280, 720, 60, GifSizePreset.Quality, audioEnabled: false);
+        Assert.Equal(691_200, bps);
     }
 
     [Fact]
     public void Mp4BytesPerSecond_QualityWithAudio_AddsTheAacTrackRate()
     {
-        double bps = RecordingSizeEstimator.Mp4BytesPerSecond(1280, 720, 30, GifSizePreset.Quality, audioEnabled: true);
-        Assert.Equal(345_600 + Mp4BitrateEstimator.AudioAacBytesPerSecond, bps);
-        Assert.Equal(361_600, bps);
+        double bps = RecordingSizeEstimator.Mp4BytesPerSecond(1280, 720, 60, GifSizePreset.Quality, audioEnabled: true);
+        Assert.Equal(691_200 + Mp4BitrateEstimator.AudioAacBytesPerSecond, bps);
+        Assert.Equal(707_200, bps);
     }
 
     [Fact]
     public void Mp4BytesPerSecond_MaxPreset_MatchesItsOwnBitrateFactor()
     {
-        // ComputeBitrate(1280, 720, 30, Max) = 11,059,200 (unclamped) -> /8 = 1,382,400 B/s.
-        double bps = RecordingSizeEstimator.Mp4BytesPerSecond(1280, 720, 30, GifSizePreset.Max, audioEnabled: false);
-        Assert.Equal(1_382_400, bps);
+        // ComputeBitrate(1280, 720, 60, Max) = 22,118,400 (unclamped) -> /8 = 2,764,800 B/s.
+        double bps = RecordingSizeEstimator.Mp4BytesPerSecond(1280, 720, 60, GifSizePreset.Max, audioEnabled: false);
+        Assert.Equal(2_764_800, bps);
     }
 
     [Fact]
@@ -52,8 +52,8 @@ public class RecordingSizeEstimatorTests
         // Mp4BitrateEstimator.ComputeBitrate scales linearly by fps (0.1 bpp * fps), so the byte-rate
         // estimate composes with the quality axis for free - this locks that composition rather
         // than re-deriving ComputeBitrate's own formula (that's Mp4EncoderTests' job).
-        double at30 = RecordingSizeEstimator.Mp4BytesPerSecond(1280, 720, 30, GifSizePreset.Quality, audioEnabled: false);
-        double at60 = RecordingSizeEstimator.Mp4BytesPerSecond(1280, 720, 60, GifSizePreset.Quality, audioEnabled: false);
+        double at30 = RecordingSizeEstimator.Mp4BytesPerSecond(1920, 1080, 30, GifSizePreset.Quality, audioEnabled: false);
+        double at60 = RecordingSizeEstimator.Mp4BytesPerSecond(1920, 1080, 60, GifSizePreset.Quality, audioEnabled: false);
         Assert.Equal(at30 * 2.0, at60, precision: 3);
     }
 
@@ -158,15 +158,15 @@ public class RecordingSizeEstimatorTests
     [Fact]
     public void GifFpsRange_MatchesDocumentedBounds()
     {
-        Assert.Equal(5, RecordingSizeEstimator.GifMinFps);
+        Assert.Equal(1, RecordingSizeEstimator.GifMinFps);
         Assert.Equal(50, RecordingSizeEstimator.GifMaxFps);
     }
 
     [Fact]
     public void Mp4FpsRange_MatchesDocumentedBounds()
     {
-        Assert.Equal(5, RecordingSizeEstimator.Mp4MinFps);
-        Assert.Equal(120, RecordingSizeEstimator.Mp4MaxFps);
+        Assert.Equal(1, RecordingSizeEstimator.Mp4MinFps);
+        Assert.Equal(360, RecordingSizeEstimator.Mp4MaxFps);
     }
 
     [Fact]
@@ -186,8 +186,8 @@ public class RecordingSizeEstimatorTests
     [InlineData(25, 25)]
     [InlineData(5, 5)]
     [InlineData(37, 37)]   // any integer in range is legal now - no snap-to-divisor
-    [InlineData(1, 5)]     // clamps up to the floor
-    [InlineData(0, 5)]
+    [InlineData(1, 1)]
+    [InlineData(0, 1)]     // clamps up to the floor
     [InlineData(51, 50)]   // clamps down to the ceiling
     [InlineData(1000, 50)]
     public void ClampFps_Gif_ClampsIntoRange(int requested, int expected)
@@ -200,11 +200,11 @@ public class RecordingSizeEstimatorTests
     [InlineData(30, 30)]
     [InlineData(5, 5)]
     [InlineData(45, 45)]
-    [InlineData(0, 5)]
-    [InlineData(4, 5)]
+    [InlineData(0, 1)]
+    [InlineData(4, 4)]
     [InlineData(61, 61)]
-    [InlineData(121, 120)]
-    [InlineData(999, 120)]
+    [InlineData(121, 121)]
+    [InlineData(999, 360)]
     public void ClampFps_Mp4_ClampsIntoRange(int requested, int expected)
     {
         Assert.Equal(expected, RecordingSizeEstimator.ClampFps(requested, RecordingSizeEstimator.Mp4MinFps, RecordingSizeEstimator.Mp4MaxFps));

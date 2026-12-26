@@ -2258,3 +2258,18 @@ because a correct implementation needs live hardware this repo cannot exercise.
   cached the previous layout's `_NET_WORKAREA`; `AppShell/ScreenWorkAreas.cs` corrects it once the
   change settles and at every overlay start. Windows (WPF and Avalonia) and macOS read a monitor's
   bounds and work area in one call, so there is nothing to port.
+- [ ] 49-smooth-motion (Linux measured in the rig, HDR shader checked on a real GPU with synthetic frames;
+  Windows blend tested on a software Direct3D device, no live take; macOS not built or run): a source faster
+  than the recording (a 150 fps game at 50 fps) is blended into exactly the chosen rate instead of every Nth
+  frame being picked. Timing `Core/Recording/MotionBlendClock.cs` (Swift copy
+  `helpers/scksnap/Sources/MotionBlendClock.swift`), pixels on the GPU: Linux `Platform.Linux/DmaBufGlBlend.cs`,
+  Windows `Platform.Windows/RegionMotionBlend.cs` (compiled into both apps), macOS MP4 `MotionBlender.swift`.
+  Settings > Recording "Smooth fast motion" (`RecSmoothMotion`, on by default). Still picks whole frames:
+  macOS GIF (polled one round trip per frame), Linux X11 sessions and streams without DMA-BUF. Windows cannot tell which
+  frames changed the region, so a 60 fps video next to something faster is blended too.
+- [ ] 50-recording-limits (Linux measured in the rig; Windows and macOS built or parsed only): MP4 1-360 fps
+  (GIF stays at 50, the fastest a GIF can state), rate slider stops in `Core/Recording/RecordingRanges.cs`, size
+  tiers no longer capped at 16 / 64 Mbps, bitrate to 800 Mbps. GIF frames are encoded in parallel
+  (`Core/Recording/Gif/GifFramePipeline.cs`, all apps) and timed in whole centiseconds. A region no H.264
+  encoder takes: Linux uses HEVC on the GPU or software H.264, elsewhere it is scaled to 4096x2304. Linux only:
+  GNOME's screencast rate limiter is negotiated away (`SpaPod.NoRateLimit`); WGC and ScreenCaptureKit have none.

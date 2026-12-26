@@ -61,7 +61,6 @@ public static class GifEncoderStageTimings
     // what this number showed.
     [ThreadStatic] public static long LutFillTicks;
     [ThreadStatic] public static long LutFillCount;
-    [ThreadStatic] public static long LutLookupCount;
 
     /// <summary>Zeroes the CALLING THREAD's own accumulators without touching <see cref="Enabled"/>
     /// - call before a fresh measurement pass so an earlier pass's numbers (on this thread; see the
@@ -76,7 +75,6 @@ public static class GifEncoderStageTimings
         LzwTicks = 0;
         LutFillTicks = 0;
         LutFillCount = 0;
-        LutLookupCount = 0;
     }
 
     /// <summary>Sum of every bucket, in <see cref="Stopwatch"/> ticks - the denominator a caller
